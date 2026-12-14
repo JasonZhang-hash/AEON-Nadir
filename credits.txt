@@ -1,0 +1,21 @@
+AEON · Observational sky credits
+
+ESA/Gaia/DPAC. This project uses a non-commercial, filtered and repacked extract
+of Gaia Data Release 3 (Gaia Collaboration et al., 2023, A&A 674, A1).
+Mission: https://www.cosmos.esa.int/gaia
+Data Processing and Analysis Consortium: https://www.cosmos.esa.int/web/gaia/dpac/consortium
+Funding for DPAC was provided by national institutions participating in the Gaia Multilateral Agreement.
+Source and credit instructions: https://gea.esac.esa.int/archive/documentation/GDR3/Miscellaneous/sec_credit_and_citation_instructions/
+ESA archive terms: https://www.cosmos.esa.int/web/esdc/terms-and-conditions
+CC BY-NC 3.0 IGO: https://creativecommons.org/licenses/by-nc/3.0/igo/
+Changes: magnitude and color selection, binary packing, screen color and brightness mapping, simulated displacements.
+
+Milky Way background: NASA/Goddard Space Flight Center Scientific Visualization Studio, Ernie Wright.
+Deep Star Maps 2020, SVS 4851, galactic Milky Way component, updated January 2021.
+https://svs.gsfc.nasa.gov/4851/
+Based on catalogue observations. The background uses lossless WebP with sRGB transfer encoding; AEON filters it in linear light and grades it at runtime.
+NASA media usage: https://www.nasa.gov/nasa-brand-center/images-and-media/
+
+Optics reference: Eric Bruneton (2020), Real-time High-Quality Rendering of Non-Rotating Black Holes.
+https://ebruneton.github.io/black_hole_shader/paper.pdf
+The AEON numerical implementation and the artistic mouse interaction were developed for this project.
