@@ -1,4 +1,4 @@
-const common = `#version 300 es
+﻿const common = `#version 300 es
 precision highp float;
 precision highp sampler2D;
 uniform vec2 res;
@@ -11,6 +11,36 @@ float sq(float x){return x*x;}
 float bell(float x){return exp(-x*x);}
 float ss(float x,float y,float z){return smoothstep(x,y,z);}
 mat2 turn(float a){return mat2(cos(a),sin(a),-sin(a),cos(a));}
+uniform vec4 entranceBeacon,entrancePrism,entranceOptics;
+const float subject=27.4,gasRadius=4.15;
+vec3 projectWorld(vec3 world,vec4 cam){
+ vec3 rel=world-vec3(0.,0.,cam.x);
+ float depth=cam.y*rel.y+cam.z*rel.z;
+ return vec3(vec2(rel.x,cam.z*rel.y-cam.y*rel.z)/(max(.001,depth)*cam.w),depth);
+}
+float fallRate(vec3 dir,float r){
+ // Subtract the integrated orbital angle. This label is conserved along
+ // each streamline, so forward and inverse transport agree in every arm.
+ float z=dir.z;
+ vec2 v=turn(-(.56-.16*z)*inversesqrt(r+.088))*dir.xy;
+ return .95+.11*sin(z*5.+v.y*3.)+.135*v.x+.095*(v.x*v.x-v.y*v.y);
+}
+float winding(float r,float original,float latitude){
+ return (.56-.16*latitude)*(inversesqrt(r+.088)-inversesqrt(original+.088));
+}
+vec4 gasHash(vec4 lattice){
+ vec4 p=fract(lattice*.1031);
+ p*=p+33.33;
+ return fract(p*(p+p));
+}
+float gasNoise(vec3 p){
+ vec3 cell=floor(p);
+ vec3 f=fract(p);f=f*f*(3.-2.*f);
+ vec4 face=dot(cell,vec3(1.,157.,113.))+vec4(0.,1.,157.,158.);
+ vec4 corners=mix(gasHash(face),gasHash(face+113.),f.z);
+ return mix(mix(corners.x,corners.y,f.x),mix(corners.z,corners.w,f.x),f.y);
+}
+
 float hash(vec2 p){
  vec3 h=fract(vec3(p.xyx)*vec3(.1031,.103,.0973));
  h+=dot(h,h.yzx+33.33);return fract((h.x+h.y)*h.z);
@@ -41,6 +71,168 @@ const quad = `#version 300 es
 void main(){
  vec2 corner=vec2(gl_VertexID==1?3.:-1.,gl_VertexID==2?3.:-1.);
  gl_Position=vec4(corner,0.,1.);
+}`;
+
+const flightVert=common+`
+precision highp int;
+uniform vec4 previousPose;
+uniform float fieldGain;
+out vec2 offset;
+flat out vec3 energy;
+flat out vec2 profile; // half trail, Gaussian sigma
+
+// Each instance is a stable point in a volume, independent of frame order.
+uint hash(uint k) {
+  k ^= k >> 16;
+  k *= 0x7feb352du;
+  k ^= k >> 15;
+  k *= 0x846ca68bu;
+  return k ^ (k >> 16);
+}
+float unit(uint k) { return float(hash(k) >> 8) * (1.0 / 16777216.0); }
+
+vec3 projectPoint(vec3 world, vec4 cam){
+  vec3 v=projectWorld(world,cam);
+  return vec3(v.xy*(.5*res.y),v.z);
+}
+void main() {
+  uint id = uint(gl_InstanceID) * 7u;
+  float az = unit(id + 1u) * 6.28318531;
+  float height = 2.0 * unit(id + 2u) - 1.0;
+  float flatRadius = sqrt(1.0-height*height);
+  float depth = mix(2.3, 24.0, pow(unit(id + 3u),.73));
+  vec3 world = vec3(flatRadius*cos(az),height,flatRadius*sin(az))*depth;
+  world.z += 1.25;
+  vec3 p = projectPoint(world, pose);
+  if (p.z < .32 || any(greaterThan(abs(p.xy), .51*res + 24.0))) {
+    gl_Position = vec4(3.0,3.0,0.0,1.0);
+    return;
+  }
+  vec3 old = projectPoint(world, previousPose);
+  vec2 motion = p.xy - old.xy;
+  float speed = length(motion);
+  vec2 axis = speed > .0001 ? motion/speed : vec2(1.0,0.0);
+  float path = min(speed, .014*res.y);
+  float luminous = pow(unit(id + 4u), 8.0);
+  float distance2 = dot(world - vec3(0,0,pose.x), world - vec3(0,0,pose.x));
+  float flux = (.060 + 1.85*luminous) * (105.0 / (35.0+distance2));
+  float pixels = clamp(sqrt(res.y/720.0),.90,1.6);
+  float sigma = (.43 + .18*luminous + .14*min(1.0,flux))*pixels;
+  float visible = smoothstep(.32,1.55,p.z) * smoothstep(.55,2.6,distance2);
+  vec3 tint = mix(vec3(.57,.73,1.0),vec3(1.0,.75,.48),unit(id + 5u));
+  energy = tint * min(flux,3.5) * visible * fieldGain * 1.5 * pixels*pixels;
+  profile = vec2(.5*path,sigma);
+  vec2 corner = vec2(gl_VertexID & 1, gl_VertexID >> 1)*2.0-1.0;
+  offset = corner * vec2(.5*path + 3.8*sigma,3.8*sigma);
+  vec2 center = p.xy - axis*.5*path;
+  vec2 pixel = center + axis*offset.x + vec2(-axis.y,axis.x)*offset.y;
+  gl_Position = vec4(pixel*2.0/res,0.0,1.0);
+}
+ `;
+const flightFrag=`#version 300 es
+precision highp float;
+in vec2 offset;
+flat in vec3 energy;
+flat in vec2 profile;
+out vec4 pixel;
+
+// Integrate the shutter along the projected path. As motion approaches zero
+// the exposure reduces to the same compact, round stationary point.
+float cdf(float z) {
+  return .5+.5*tanh(z*(.79788456+.03567741*z*z));
+}
+void main() {
+  float halfPath=profile.x, sigma=profile.y;
+  vec2 d=offset/sigma;
+  float crossTrack=exp(-.5*d.y*d.y);
+  float along=exp(-.5*d.x*d.x);
+  if (halfPath>.01) {
+    float span=halfPath/sigma;
+    along=1.253314*(cdf(d.x+span)-cdf(d.x-span))/span;
+  }
+  vec3 linear=energy*crossTrack*along/(6.2831853*sigma*sigma);
+  vec3 mapped=1.-exp(-linear);
+  pixel=vec4(mix(12.92*mapped,1.055*pow(mapped,vec3(1./2.4))-.055,greaterThan(mapped,vec3(.0031308))),0.);
+}
+`;
+
+// World-space radiative transfer in a sphere of constant physical radius.
+// Integrate front-to-back. Inverse transport samples the original density,
+// while the vertices of Blender's splines use the forward equivalent.
+const volumeFrag=common+`
+uniform sampler2D gas,cirrus;
+uniform float span,side;
+out vec4 result;
+vec4 integrate(vec3 ray){
+ float z=(subject-pose.x)/gasRadius;
+ vec3 eye=vec3(0.,0.,-z);
+ float closest=z*ray.z;
+ float impact=length(ray.xy)*z;
+ if(impact>=1.)return vec4(0,0,0,1);
+ float horizon=tan(critical())*z;
+ if(impact*sqrt(impact)+.615*core.y>1.)return vec4(0.,0.,0.,1.);
+ float halfChord=sqrt(1.-impact*impact);
+ const int N=36;
+ float ds=2.*halfChord/float(N);
+ vec3 pos=eye+(closest-halfChord+.5*ds)*ray;
+ vec3 color=vec3(0.);
+ float tau=1.;
+ float blocked=1.-ss(horizon-.012,horizon+.012,impact);
+ float heating=ss(15.5,18.7,intro);
+ for(int i=0;i<N;i++,pos+=ray*ds){
+   float r=max(1e-6,length(pos));
+   if(r*sqrt(r)+.615*core.y>1.)continue;
+   if(blocked>.999&&pos.z>.045)break;
+   float start=pow(r*sqrt(r)+core.y*fallRate(pos/r,r),2./3.);
+   if(start>1.)continue;
+   vec3 rest=pos*(start/max(.0001,r));
+   rest.xy=turn(-winding(r,start,rest.z/start))*rest.xy;
+   vec3 q=rest;
+   q.xy=turn(-.25)*q.xy;
+   vec3 warp=vec3(gasNoise(q*3.2+4.1),gasNoise(q*3.65+8.2),gasNoise(q*3.12-9.1))-.5;
+   vec3 g=q+warp*vec3(.29,.27,.23);
+   float n=gasNoise(g*vec3(6.,10.,7.)+1.4);
+   float fine=gasNoise(g*vec3(15.,24.,13.)-2.7);
+   float folds=gasNoise(g*vec3(5.,17.,7.)+5.4);
+   float strand=pow(max(0.,1.-abs(2.*folds-1.)),5.);
+   float knots=ss(.28,.81,.63*n+.37*fine);
+   float detail=.052+knots*knots+.84*strand*(.24+.76*fine);
+   float edge=1.-ss(.72,1.,start);
+   vec2 coords=g.xy+vec2(g.z*.19,-g.z*.27);
+   vec3 pigment=textureLod(gas,clamp(.5+coords*vec2(.467,-.525),.002,.998),0.).rgb;
+   vec3 wing=textureLod(cirrus,clamp(.5+vec2(g.x*.44,(g.y+.18*g.x-.24*g.z)*1.23),.002,.998),0.).rgb;
+   float dust=exp(-sq((g.y+.19*g.x+.15*sin(g.x*5.-g.z*3.))*9.))*ss(.1,.58,.27-g.x);
+   float nearArm=bell((g.y+.21+.32*g.x+.29*g.z)*10.)*ss(.0,.49,-q.z);
+   float longArm=bell((g.y-.24+.21*g.z-.16*g.x)*7.)*ss(.13,.57,q.x);
+   float gasMass=dot(pigment,vec3(.30,.53,.17))*(1.-ss(.37,.87,abs(g.z)))+.21*length(wing);
+   float density=gasMass*detail+.49*(nearArm+.86*longArm)*(.051+strand+.24*knots);
+   float compression=clamp(pow(start/max(r,.04),1.5),1.,4.6);
+   float encounter=ss(.003,.52,core.x);
+
+
+   float outside=ss(horizon,horizon+.042,r)*(1.-blocked*ss(-.043,.043,pos.z));
+   float opacity=1.-exp(-ds*density*edge*compression*(3.3+4.2*dust)*encounter*outside);
+   float heat=exp(-max(0.,r-horizon)*11.)*heating;
+   vec3 temp=mix(vec3(.98,.44,.164),vec3(.20,.49,1.),ss(-.56,.6,g.x+.32*g.z));
+   temp=mix(temp,pigment/(.04+max(pigment.r,max(pigment.g,pigment.b))),.38);
+   temp=mix(temp,vec3(1.,.864,.665),.42*heat+.23*exp(-r*3.));
+   float illumination=.12+.86/(1.+9.*r*r);
+   float starLight=(.36+.64*core.w)*(.83+.17*core.z);
+   float emission=illumination*starLight*(.18+.95*knots+.86*strand);
+   emission+=heat*(.041+.23*strand+.14*knots)*compression;
+   emission*=1.-dust*.87;
+   // Foreground gas can cover the growing shadow until it actually crosses
+   // the capture surface. Light emitted closest to the limb is redshifted.
+   float escape=mix(1.,ss(.42,1.13,impact/max(.0002,horizon)),entranceOptics.x);
+   color+=temp*emission*opacity*tau*escape;
+   tau*=1.-opacity;
+   if(tau<.018)break;
+ }
+ return vec4(sqrt(max(color,vec3(0))),tau);
+}
+void main(){
+ vec2 slope=(2.*gl_FragCoord.xy/side-1.)*span;
+ result=integrate(normalize(vec3(slope,1.)));
 }`;
 
 const spaceFrag=common+`
@@ -199,61 +391,112 @@ vec3 horizon(vec2 p,float radius){
  return (fiber*dawn+limb)*light.w;
 }
 
-vec3 formation(vec2 p){
- float t=intro, push=core.x, fall=core.y, focus=core.z;
- vec2 d=p-vec2(0.,tan(pose.x)/focal);
- float r=length(d);
- float gather=ss(12.75,19.5,t);
- float visible=ss(5.2,7.55,t);
- float blink=bell((t-7.4)/.47);
- float power=1.+1.45*focus;
- float size=(.76+1.53*push+1.23*blink)*(1.-.724*focus)*(.55+.45*core.w);
- vec3 temp=mix(vec3(.65,.83,1.),vec3(1.,.82,.56),push);
- temp=mix(temp,vec3(1.,.38,.114),focus);
- float flare=.77+blink*1.35-.46*gather;
- vec3 beacon=pointSource(d,size,temp,flare)*power*visible*core.w;
- beacon+=vec3(.14,.27,.53)*blink*exp(-r*2.);
- if(t<6.65||t>21.8)return beacon;
- // Backtrace three nested streams in a free-fall field. Inner gas gains
- // angular speed and is captured while the outer filaments are still visible.
- vec3 fog=vec3(0);
- float aperture=(.27+.64*push)*(1.-.21*gather-.41*focus-.15*(1.-core.w));
- if(r>1.44*aperture)return beacon;
- for(int i=0;i<3;i++){
-   float k=float(i);
-   float sink=(.053*gather+.72*fall)*(.76+k*.13);
-   float rad=pow(pow(r/aperture,1.5)+sink*sink,2./3.);
-   if(rad>1.4)continue;
-   float spin=(.021*(t-10.)+.097*gather+.39*fall)/(.129+r/aperture);
-   vec2 ray=turn(-spin+k*2.42+.24)*(d/max(.001,r))*rad;
-   vec2 q=ray*vec2(.83+.12*k,1.11+k*.071);
-   float wind=cloud(q*5.4+k+.033*t);
-   q+=.27*(wind-.5)*vec2(.55,1.);
-   vec2 eddies=vec2(cloud(8.*q+.05*t),cloud(9.2*q.yx-.065*t));
-   
-   float ridge=cloud(q*16.+eddies*1.84+3.*k);
-   float thin=cloud(q*54.+ridge*4.+vec2(t*.14,-t*.047));
-   float fiber=bell((ridge-.5)*21.);
-   float erosion=.17+.54*ss(.32,.75,ridge)+.47*thin+.12*fiber;
-   q+=.035*(eddies-.5);
-   vec3 ion=plate(gas,q);
-   vec3 filament=plate(cirrus,q*vec2(.87,1.82));
-   vec3 c=(pow(ion,vec3(1.42))*1.28+filament*.14)*erosion;
-   if(i==1)c=c.bgr;
-   fog+=c*(.51+.67*wind)*(.96-.28*k);
- }
- return beacon+fog*ss(6.65,11.6,t)*(1.-ss(18.25,21.79,t))*(.37+.52*push+focus*.24)*(1.-.48*ss(18.56,19.55,t));
+float entranceMoffat(float r2,float radius,float power) {
+  return pow(1.0+r2/(radius*radius),-power);
+}
+
+vec3 entranceStarlight(vec2 screen) {
+  vec2 source=projectWorld(vec3(0.,0.,subject),pose).xy;
+  vec2 d=screen-source;
+  float r2=dot(d,d);
+  float fieldRadius=length(source*vec2(res.y/res.x,.87));
+  float fieldTransmission=1.0-smoothstep(.98,1.60,fieldRadius);
+  float approach=1.0-exp2(-1.44*max(0.0,entrancePrism.x-.892857));
+  float focusWake=4.0*approach*(1.0-approach);
+  float shine=entranceBeacon.y*(.36+.64*fieldTransmission)*(1.0+.51*focusWake);
+  float pixel=2.0/res.y;
+  float collapse=entranceBeacon.z;
+  float sinceEntry=entrancePrism.w;
+  float whiteHalo=entranceOptics.w;
+  float haloRadiance=whiteHalo*whiteHalo*shine;
+  float resolvedStar=.0054+.0028*whiteHalo+.0145*approach*approach;
+  float coreRadius=max(.73*pixel,mix(resolvedStar,.0021,collapse));
+  // Finite photosphere. The optical image blends from unresolved to
+  // limb darkened as the camera approaches and tightens during collapse.
+  float normalized2=r2/(coreRadius*coreRadius);
+  float limb=sqrt(max(0.0,1.0-normalized2));
+  float disc=(.36+.64*limb)*(1.0-smoothstep(.76,1.19,normalized2));
+  float core=mix(entranceMoffat(r2,coreRadius,2.35),disc*.51+.49*entranceMoffat(r2,coreRadius,1.82),
+    .75*smoothstep(1.0,4.0,coreRadius/pixel));
+  float haloRadius=mix(.087,.065,smoothstep(.16,1.90,sinceEntry))+.024*focusWake;
+  float skirt=2.0*entranceMoffat(r2,haloRadius,1.73)
+             +.29*entranceMoffat(r2,.169+.044*approach,2.20);
+  float coolExposure=entrancePrism.z;
+  vec3 color=mix(vec3(1.0,.955,.875),vec3(.65,.83,1.0),coolExposure);
+  float redshift=smoothstep(.61,1.0,collapse)*smoothstep(.09,.32,entranceOptics.x);
+  color=mix(color,vec3(1.0,.38,.14),redshift*.86);
+  vec3 light=color*core*10.2*entranceBeacon.x*(1.0-.28*redshift);
+  // The existing stellar light tightens before the center loses visibility.
+  float pinch=smoothstep(.08,.42,collapse)*(1.0-smoothstep(.53,.91,collapse));
+  float compressed=entranceMoffat(r2,mix(.065,.011,collapse),1.86);
+  light+=vec3(1.0,.72,.51)*compressed*.48*pinch*entranceBeacon.x;
+  float hot=smoothstep(.25,.88,collapse);
+  float radius=mix(.075,.029,hot);
+  float scatter=entranceMoffat(r2,radius,1.76)*(.044+.18*hot)
+                +.008*entranceMoffat(r2,.27,2.2);
+  light+=mix(vec3(.86,.89,1.0),vec3(1.0,.70,.39),hot)*scatter*entranceBeacon.x;
+  light+=mix(vec3(1.0,.94,.89),vec3(.75,.88,1.0),coolExposure)*skirt*haloRadiance;
+
+  // Once the stellar glare has died away only the contracting core and
+  // compact scattered light remain, with no screen-wide lens response.
+  if (shine==0.0 && entranceOptics.z==0.0 && sinceEntry>.16 && entrancePrism.y==0.0) return light;
+  float aspect=res.x/res.y;
+  float compression=1.0-.43*focusWake;
+  float axisFalloff=exp2(-abs(d.x)*mix(4.8,6.6,approach))*(1.0-smoothstep(.45,1.0,abs(d.x)/aspect));
+  float y=abs(d.y);
+  float profile=exp2(-y/max(.86*pixel,.0027*compression));
+  float shoulders=exp2(-y/(.014+.012*focusWake)-abs(d.x)*3.82);
+  float streak=.60*entranceOptics.z*fieldTransmission;
+  light+=vec3(1.0,.92,.80)*(.56*profile*axisFalloff+.144*shoulders)*streak;
+  // A faint blue shoulder remains under the white horizontal line.
+  float fringe=exp2(-abs(d.y+.0041)/.0057)*axisFalloff;
+  light+=vec3(.29,.62,1.0)*fringe*.058*streak;
+
+  // An asymmetric ridge near the limb softens into an oval skirt.
+  // Its broad profile avoids long repeated radial spikes as the flare recedes.
+  vec2 caustic=d-vec2(-.017,.009);
+  float along=dot(caustic,vec2(.84,.54));
+  float across=dot(caustic,vec2(-.54,.84));
+  float smear=exp2(-along*along/.0036-across*across/.00014);
+  light+=vec3(.85,.93,1.0)*smear*.21*haloRadiance*(1.0-.66*approach);
+  float veil=.058*entranceMoffat(r2,.52,2.25)+.027*entranceMoffat(r2,1.10,2.35);
+  light+=mix(vec3(.90,.85,.78),vec3(.56,.72,1.0),coolExposure)*veil*shine*(.07+.93*whiteHalo*whiteHalo);
+  // A wide pale reflection peaks first, then gives way to a more localized blue wash.
+  float pale=smoothstep(-.82,-.28,sinceEntry)*(1.0-smoothstep(-.28,.16,sinceEntry));
+  vec2 paleXY=d*vec2(1.10,.82);
+  float paleDistance=dot(paleXY,paleXY);
+  float wideSpill=entranceMoffat(paleDistance,.79,2.03);
+  float grazingHead=entranceMoffat(paleDistance,.43,1.80);
+  light+=vec3(.68,.76,.83)*(.036*wideSpill+.096*grazingHead)*pale;
+  vec2 blueXY=d*vec2(1.05,.83);
+  float blueSpill=entranceMoffat(dot(blueXY,blueXY),.66,1.87);
+  light+=vec3(.30,.54,.95)*blueSpill*.055*coolExposure;
+  vec2 warmLobe=d+vec2(.027,-.021)*clamp(fieldRadius+.28,0.0,1.0);
+  vec2 cool=d-vec2(.033,.012)*clamp(fieldRadius+.32,0.0,1.0);
+  light+=haloRadiance*(vec3(.84,.49,.29)*.051*entranceMoffat(dot(warmLobe,warmLobe),.065,2.4)
+              +vec3(.27,.56,.80)*.038*entranceMoffat(dot(cool,cool),.142,2.3));
+
+  // Off-axis internal scattering follows the same source as it crosses
+  // the top edge. No independent discs or hand-animated colour patches.
+  vec2 reflected=screen+source*vec2(.39,.48);
+  float grazing=entrancePrism.y*smoothstep(.12,1.0,source.y);
+  light+=vec3(.37,.50,.65)*grazing*.009*entranceMoffat(dot(reflected,reflected),.47,2.0);
+  return light;
+}
+
+uniform sampler2D medium;
+uniform float span;
+vec3 develop(vec3 linear){
+ vec3 x=max(vec3(0.),linear);
+ float peak=max(x.r,max(x.g,x.b));
+ vec3 y=mix(1.-exp(-x),x*(1.-exp(-peak))/max(peak,.0000001),.46*(1.-ss(1.6,12.,peak)));
+ return mix(12.92*y,1.055*pow(y,vec3(1./2.4))-.055,greaterThan(y,vec3(.0031308)));
 }
 void main(){
  vec2 p=(2.*gl_FragCoord.xy-res)/res.y;
  float r=length(p), cone=critical(), radius=tan(cone)/focal;
  float capture=ss(radius-1./res.y,radius+1./res.y,r);
- vec3 c=vec3(.005,.01,.021);
- if(intro<12.){
-   vec2 high=turn(-.44)*(p*.75+vec2(.39,.12-.052*pose.y));
-   c+=plate(gas,high)*vec3(.076,.107,.177)*pose.z*(1.-ss(6.,11.9,intro));
-   c+=plate(cirrus,turn(.22)*p*vec2(.6,1.9)+vec2(-.4,.2-.16*pose.y))*vec3(.064,.093,.17)*pose.z;
- }
+ vec3 c=vec3(.005,.01,.021)*ss(0.,1.6,intro);
  if(intro>17.5){
    vec2 pos=p-force(p)*.32;
    float theta=atan(length(pos)*focal);
@@ -276,12 +519,23 @@ void main(){
    }
    c*=capture;
  }
- if(intro<21.8){
-   c+=formation(p)*mix(1.,capture,ss(19.18,19.54,intro));
-   if(intro>19.12&&intro<19.55)c+=pointSource(p,.31,vec3(1.,.68,.42),.18)*ss(19.12,19.36,intro)*(1.-ss(19.38,19.55,intro));
- }
  c*=exposure;
  c=c/(.91+.50*c);
+ if(intro<22.88){
+   vec4 density=vec4(0.,0.,0.,1.);
+   vec2 uv=.5+.5*p*focal/span;
+   if(entranceBeacon.w>0.&&all(lessThan(abs(uv-.5),vec2(.5))))
+      density=textureLod(medium,uv,0.);
+   // The near side streams in front of the darkening core. Resolve
+   // their final silhouette at full resolution, independent of the gas grid.
+   float penumbra=radius*(1.-entranceOptics.x)*.37+1.45/res.y;
+   float visible=mix(1.,ss(-penumbra,penumbra,r-radius),entranceOptics.x);
+   vec3 nearField=density.rgb*density.rgb*visible;
+   if(intro<19.55&&entrancePrism.w>-1.04)
+     nearField+=entranceStarlight(p)*sqrt(density.a);
+   vec3 emit=develop(nearField*exposure);
+   c=c*density.a*(1.-emit)+emit;
+ }
  c+=vec3((hash(gl_FragCoord.xy)-.5)/255.);
  outColor=vec4(max(c,vec3(0)),1.);
 }`;
@@ -291,7 +545,7 @@ layout(location=0)in vec4 source;
 uniform int pass;
 out vec3 lightColor;
 out vec3 point;
-out vec2 motion;
+
 void main(){
  gl_Position=vec4(2.,2.,2.,1.);
  gl_PointSize=1.;
@@ -300,47 +554,41 @@ void main(){
  float mag=source.z;
  float amp=1.,gain=1.;
  vec2 pos;
- motion=vec2(0);
+
  if(pass==3){
-   // Each sample comes from a 3D Blender spline. Back and front edges
-   // travel differently as the radius shrinks and angular speed increases.
-   vec3 v=source.xyz;
-   float r0=length(v);
-   float start=ss(9.,13.,intro),gather=ss(12.75,19.5,intro);
-   float inward=core.y*(.65+.14*sin(v.z*13.+v.x*4.));
-   float r=pow(max(0.,pow(r0,1.5)-inward),.666667);
-   if(r<.013)return;
-   float turnRate=(.021*(intro-10.)+.097*gather+.39*core.y)/(.129+r);
-   float scaleR=(.27+.64*core.x)*(1.-.21*gather-.39*core.z-.084*(1.-core.w));
-   float scatter=noise(v.xy*6.+vec2(v.z*14.,intro*.06))-.5;
-   float curl=noise(v.yz*24.+vec2(intro*.095,v.x*7.))-.5;
-   v.xy=turn(turnRate+.32*scatter+.088*curl+.16*sin(v.z*10.+intro*.49+4.*r0))*v.xy;
-   v.yz=turn(.12*sin(intro*.35))*v.yz;
-   pos=v.xy*scaleR*r/(r0*(1.-v.z*.38));
+   // A sample on a Blender spline follows the same integral as the gas.
+   vec3 rest=source.xyz;
+   rest.xy=turn(.15+.32*(noise(rest.xy*6.+rest.z*14.)-.5)+.10*(noise(rest.yz*24.+rest.x*7.)-.5))*rest.xy;
+   float r0=length(rest);
+   vec3 dir=rest/r0;
+   float remaining=r0*sqrt(r0)-core.y*fallRate(dir,r0);
+   if(remaining<=0.)return;
+   float r=pow(remaining,2./3.);
+   dir.xy=turn(winding(r,r0,dir.z))*dir.xy;
+   vec3 projected=projectWorld(vec3(0.,0.,subject)+dir*(r*gasRadius),pose);
+   pos=projected.xy;
    float rim=tan(critical())/focal;
-   if(length(pos)<rim)return;
+   float cap=tan(critical())*(subject-pose.x)/gasRadius;
+   if(r<cap||length(pos)<rim)return;
+   float heat=exp(-max(0.,r-cap)*10.)*ss(16.,19.15,intro);
    float hot=abs(source.w);
-   float falloff=ss(rim,rim+.098,length(pos));
-   float gain=start*(1.-ss(19.7,21.8,intro))*(.31+hot)*hot*falloff;
-   vec3 color=source.w<0.?vec3(1.,.61,.32):vec3(.49,.75,1.);
-   lightColor=color*gain*exposure*(.043+.019*seed)*(.68+.58*scatter)*sqrt(scaleR);
-   float psize=max(.82,scale*(1.03+1.18*seed));
+   // These knots stay attached to material coordinates. Their separation
+   // stretches with the velocity gradient as each approaches the limb.
+   float parcel=noise(rest.xy*13.+rest.z*7.)*.66+noise(rest.yz*25.+rest.x*4.)*.34;
+   float knots=ss(.51,.81,parcel)*ss(.2,.71,r0)*ss(0.,.19,hot);
+   float compression=clamp(r0/max(.09,r),1.,3.);
+   float textureGain=ss(.06,.36,core.y)*(.085*sqrt(hot)+knots*.61)*compression;
+   float gain=entranceBeacon.w*((.41+hot)*hot+textureGain)*ss(0.,.023,length(pos)-rim);
+   vec3 color=source.w<0.?vec3(1.,.72,.46):vec3(.56,.76,1.);
+   color=mix(color,vec3(1.,.77,.49),heat*.65);
+   lightColor=color*gain*exposure*(.028+.016*seed)*(.57+.9*heat);
+   float psize=max(.8,scale*(.96+1.15*seed));
    gl_PointSize=ceil(psize*5.);
    point=vec3(gl_PointSize,psize,0.);
    gl_Position=vec4(pos.x*res.y/res.x,pos.y,0.,1.);
    return;
- }else if(pass==2){
-   // A translating camera cranes up and tilts through a nearby point field.
-   vec3 world=vec3(source.xy,source.z);
-   vec3 v=world-vec3(.0,pose.y,pose.y*.63);
-   v.yz=turn(pose.x)*v.yz;
-   if(v.z<.17)return;
-   pos=v.xy/(v.z*focal);
-   amp=pose.z*(.56+.23*seed)*ss(.23,1.3,v.z)*(1.-ss(18.,34.,v.z));
-   gain=(.4+1.73/(.8+.17*v.z))*mix(.29,1.55,seed*seed);
-   mag=6.8-gain;
-   motion=vec2(pos.x*.1,.24+pos.y*.1)*min(1.,2./v.z);
  }else{
+
    float beta;
    float az=source.x-yaw;
    vec3 ray=vec3(sin(az)*cos(source.y),sin(source.y),cos(az)*cos(source.y));
@@ -366,7 +614,7 @@ void main(){
  chroma=mix(chroma,vec3(1.,.71,.47),ss(.94,2.35,source.w));
  float size=(.54+.17*clamp(6.52-mag,0.,5.))*pow(scale,.76);
  if(pass==1)size*=.78;
- if(pass==2)size*=1.34;
+
  float large=ss(4.75,6.9,9.-mag)*.74;
  float wing=(.42+large)*max(.8,scale);
  float pixel=max(.515,size);
@@ -378,7 +626,7 @@ void main(){
 const starsFrag=`#version 300 es
 precision highp float;
 in vec3 lightColor,point;
-in vec2 motion;
+
 out vec4 col;
 void main(){
  vec2 p=(gl_PointCoord-.5)*point.x;

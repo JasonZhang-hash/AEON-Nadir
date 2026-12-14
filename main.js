@@ -183,9 +183,10 @@ function update(dt){
  }
 }
 async function init(){
- const render=await createUniverse(canvas);
+ const render=await createUniverse(canvas,()=>{dirty=true});
  if(query.has('angle')&&Number.isFinite(+query.get('angle')))yaw=+query.get('angle')*DEG;
  if(query.has('event'))start(Math.max(0,Math.min(6,parseInt(query.get('event'))||0)));
+ if(query.has('start'))timeline=Math.min(durations[kind],Math.max(0,Number(query.get('start'))||0));
  if(query.has('frame')){timeline=Math.min(durations[kind],Math.max(0,Number(query.get('frame'))||0));paused=true}
  function draw(){
    render({...settings,yaw,time:now,kind,intro:kind?26:timeline,phase:timeline/durations[kind],
