@@ -63,7 +63,7 @@ async function createUniverse(canvas,refresh){
    return p;
  }
  const sky=build(quad,spaceFrag), stars=build(starsVert,starsFrag), trails=build(meteorVert,meteorFrag);
- const volume=build(quad,volumeFrag), flight=build(flightVert,flightFrag);
+ const volume=build(quad,volumeFrag);
  const files=['observed-milkyway.webp','nursery.png','remnant.png','cirrus.png','gaia-dr3.bin','streams.bin'];
  async function get(file){
    const link=globalThis.embedded?.[file]||'assets/'+file;
@@ -188,7 +188,9 @@ async function createUniverse(canvas,refresh){
      gl.viewport(0,0,width,height);
    }
    const aspect=width/height;
-   const state=optics(s.intro,s.orbit?Math.PI*2/s.orbit:0,Math.max(1,.815/aspect)/s.zoom);
+   // Preserve the vertical field on entry. Widen the final mobile view during retreat.
+   const framing=(1+Math.max(0,.815/aspect-1)*soft(20.4,25.85,s.intro))/s.zoom;
+   const state=optics(s.intro,s.orbit?Math.PI*2/s.orbit:0,framing);
    const dist=27.4-state.pose[0];
    const span=4.16/Math.sqrt(dist*dist-4.16**2);
    const current={...s,...state,span,yaw:s.yaw+state.orbit,
@@ -214,10 +216,6 @@ async function createUniverse(canvas,refresh){
    }
    use(sky,current);gl.drawArrays(gl.TRIANGLES,0,3);
    gl.enable(gl.BLEND);gl.blendFunc(gl.ONE,gl.ONE);
-   if(state.fieldGain>0){
-     use(flight,current);
-     gl.drawArraysInstanced(gl.TRIANGLE_STRIP,0,4,14500);
-   }
    gl.bindVertexArray(vao);
    const loc=use(stars,current);
    if(hasGas){

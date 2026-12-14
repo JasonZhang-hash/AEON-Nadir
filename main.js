@@ -1,4 +1,4 @@
-'use strict';
+﻿'use strict';
 const $=id=>document.getElementById(id);
 const canvas=$('sky'), query=new URLSearchParams(location.search);
 const reduce=matchMedia('(prefers-reduced-motion:reduce)').matches;
@@ -207,7 +207,11 @@ async function init(){
    }
    requestAnimationFrame(frame);
  }
- draw();$('load').hidden=true;$('ui').hidden=false;wake();
+ // Show direct film cues cleanly, including reflections at the bottom of the frame.
+ const cleanCue=kind===0&&timeline<26&&(query.has('start')||query.has('frame'));
+ if(cleanCue)document.body.classList.add('quiet');
+ draw();$('load').hidden=true;$('ui').hidden=false;
+ if(!cleanCue)wake();
  requestAnimationFrame(frame);
 }
 init().catch(err=>{console.error(err);$('load').textContent='星空加载失败 · '+err.message});

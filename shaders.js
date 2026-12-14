@@ -73,86 +73,212 @@ void main(){
  gl_Position=vec4(corner,0.,1.);
 }`;
 
-const flightVert=common+`
-precision highp int;
+// AEON-preview / index-BL-A6s8m.js. Keep the shutter, foreground,
+// glass reflections and star in the same linear-light exposure.
+const openingLight=`
 uniform vec4 previousPose;
 uniform float fieldGain;
-out vec2 offset;
-flat out vec3 energy;
-flat out vec2 profile; // half trail, Gaussian sigma
-
-// Each instance is a stable point in a volume, independent of frame order.
-uint hash(uint k) {
-  k ^= k >> 16;
-  k *= 0x7feb352du;
-  k ^= k >> 15;
-  k *= 0x846ca68bu;
-  return k ^ (k >> 16);
+const float entranceDepths[6]=float[6](3.2,6.14,9.08,12.02,14.96,17.9);
+vec2 introHash(vec2 cell) {
+  vec3 p=fract(cell.xyx*vec3(.1031,.1030,.0973));
+  p+=dot(p,p.yzx+33.33);
+  return fract((p.xx+p.yz)*p.zy);
 }
-float unit(uint k) { return float(hash(k) >> 8) * (1.0 / 16777216.0); }
-
-vec3 projectPoint(vec3 world, vec4 cam){
-  vec3 v=projectWorld(world,cam);
-  return vec3(v.xy*(.5*res.y),v.z);
+vec3 entranceRay(vec2 p, float slope, vec2 pitch) {
+  vec2 vertical=vec2(p.y*slope,1.0);
+  return vec3(p.x*slope,pitch.y*vertical.x+pitch.x,pitch.y-pitch.x*vertical.x);
 }
-void main() {
-  uint id = uint(gl_InstanceID) * 7u;
-  float az = unit(id + 1u) * 6.28318531;
-  float height = 2.0 * unit(id + 2u) - 1.0;
-  float flatRadius = sqrt(1.0-height*height);
-  float depth = mix(2.3, 24.0, pow(unit(id + 3u),.73));
-  vec3 world = vec3(flatRadius*cos(az),height,flatRadius*sin(az))*depth;
-  world.z += 1.25;
-  vec3 p = projectPoint(world, pose);
-  if (p.z < .32 || any(greaterThan(abs(p.xy), .51*res + 24.0))) {
-    gl_Position = vec4(3.0,3.0,0.0,1.0);
-    return;
+
+vec3 crossingEntranceStars(vec2 screen,vec3 ray) {
+  vec3 sum=vec3(0);
+  vec3 previousRay=entranceRay(screen,previousPose.w,previousPose.yz);
+  // Oblique world planes stay visible at both ends of the 90-degree tilt.
+  // Project onto their fixed tangent coordinates, including the camera's rise.
+  const float diagonal=.70710678;
+  float incidence=ray.z-ray.y;
+  if (incidence<=.18) return sum;
+  float previousIncidence=max(.18,previousRay.z-previousRay.y);
+  vec2 slope=vec2(ray.x,diagonal*(ray.y+ray.z))/incidence;
+  vec2 previousSlope=vec2(previousRay.x,diagonal*(previousRay.y+previousRay.z))/previousIncidence;
+  float pixels=.5*res.y;
+  float edgeFade=smoothstep(.23,.77,incidence);
+  for (int i=0;i<6;i++) {
+    float band=float(i), plane=entranceDepths[i];
+    float depth=plane-pose.x;
+    if (depth<.23) continue;
+    float cells=3.20+.23*band;
+    vec2 world=slope*depth+vec2(0.0,pose.x*diagonal);
+    vec2 previousWorld=previousSlope*(plane-previousPose.x)+vec2(0.0,previousPose.x*diagonal);
+    vec2 uv=world*cells+vec2(16.24,6.71)*band;
+    vec2 cell=floor(uv);
+    vec2 random=introHash(cell);
+    // Thin the distant sheets, whose projection otherwise makes the lower
+    // frame read as a flat carpet during the initial rise.
+    float population=mix(.267,.032,band/5.0)*(1.0-.53*smoothstep(.75,4.6,band));
+    if (introHash(cell+vec2(14.24,-8.17)).x>population) continue;
+
+    vec2 delta=fract(uv)-mix(vec2(.25),vec2(.75),random);
+    // Integrate a short shutter interval with the actual previous camera pose.
+    vec2 motion=(world-previousWorld)*cells;
+    float span=length(motion);
+    motion*=min(1.0,.22/max(.001,span));
+    float section=clamp(dot(delta,motion)/max(.000001,dot(motion,motion)),0.0,1.0);
+    vec2 toExposure=delta-motion*section;
+    float bright=.12+.86*pow(random.x,7.0);
+    float nearFade=smoothstep(.25,.88,depth);
+    float footprint=(.53+1.28*pow(random.x,6.0)+.47/(.35+depth))/pixels;
+    float radius=footprint*cells*depth*pose.w/max(.27,incidence);
+    float star=exp2(-2.55*dot(toExposure,toExposure)/max(radius*radius,1e-8));
+    vec3 tint=mix(vec3(.58,.73,1.0),vec3(1.0,.76,.54),random.y);
+    sum+=tint*star*bright*nearFade/(1.0+2.1*min(.22,span));
   }
-  vec3 old = projectPoint(world, previousPose);
-  vec2 motion = p.xy - old.xy;
-  float speed = length(motion);
-  vec2 axis = speed > .0001 ? motion/speed : vec2(1.0,0.0);
-  float path = min(speed, .014*res.y);
-  float luminous = pow(unit(id + 4u), 8.0);
-  float distance2 = dot(world - vec3(0,0,pose.x), world - vec3(0,0,pose.x));
-  float flux = (.060 + 1.85*luminous) * (105.0 / (35.0+distance2));
-  float pixels = clamp(sqrt(res.y/720.0),.90,1.6);
-  float sigma = (.43 + .18*luminous + .14*min(1.0,flux))*pixels;
-  float visible = smoothstep(.32,1.55,p.z) * smoothstep(.55,2.6,distance2);
-  vec3 tint = mix(vec3(.57,.73,1.0),vec3(1.0,.75,.48),unit(id + 5u));
-  energy = tint * min(flux,3.5) * visible * fieldGain * 1.5 * pixels*pixels;
-  profile = vec2(.5*path,sigma);
-  vec2 corner = vec2(gl_VertexID & 1, gl_VertexID >> 1)*2.0-1.0;
-  offset = corner * vec2(.5*path + 3.8*sigma,3.8*sigma);
-  vec2 center = p.xy - axis*.5*path;
-  vec2 pixel = center + axis*offset.x + vec2(-axis.y,axis.x)*offset.y;
-  gl_Position = vec4(pixel*2.0/res,0.0,1.0);
+  return sum*fieldGain*edgeFade;
 }
- `;
-const flightFrag=`#version 300 es
-precision highp float;
-in vec2 offset;
-flat in vec3 energy;
-flat in vec2 profile;
-out vec4 pixel;
 
-// Integrate the shutter along the projected path. As motion approaches zero
-// the exposure reduces to the same compact, round stationary point.
-float cdf(float z) {
-  return .5+.5*tanh(z*(.79788456+.03567741*z*z));
+float entranceMoffat(float r2,float radius,float power) {
+  return pow(1.0+r2/(radius*radius),-power);
 }
-void main() {
-  float halfPath=profile.x, sigma=profile.y;
-  vec2 d=offset/sigma;
-  float crossTrack=exp(-.5*d.y*d.y);
-  float along=exp(-.5*d.x*d.x);
-  if (halfPath>.01) {
-    float span=halfPath/sigma;
-    along=1.253314*(cdf(d.x+span)-cdf(d.x-span))/span;
+
+// An aperture image has a translucent face and a softer edge.
+float entranceGhostDisc(vec2 offset,float radius,float edgeWidth) {
+  float r=length(offset)/radius;
+  float face=1.0-smoothstep(.47,1.05,r);
+  float edge=(r-.84)/edgeWidth;
+  return .68*face+.32*exp2(-edge*edge);
+}
+
+// Sparse optical ghosts along the axis, with separate motion and exposure.
+vec3 entrancePrismLight(vec2 screen,vec2 source,float approach) {
+  float gain=entrancePrism.y;
+  if (gain<=0.0) return vec3(0.0);
+
+  float sinceEntry=entrancePrism.w;
+  float offAxis=clamp(source.y,0.0,1.65);
+  float warm=smoothstep(.023,.138,sinceEntry);
+
+  // The top of a diffuse reflection rises out of the bottom of the frame.
+  // It is a broad, filled cap with a softer falloff on its lower side.
+  float pre=1.0-smoothstep(-1.04,-.41,sinceEntry);
+  float capReveal=smoothstep(-2.49,-1.81,sinceEntry);
+  float x=screen.x;
+  float y=screen.y;
+  float capY=-.61+.115*smoothstep(-1.89,-1.28,sinceEntry)
+                  -.20*smoothstep(-1.16,-.36,sinceEntry)-.31*x*x;
+  float fromCap=y-capY;
+  float cap=fromCap/mix(.39,.085,smoothstep(-.06,.07,fromCap));
+  float capLight=exp2(-cap*cap-1.88*x*x);
+  vec3 light=vec3(.49,.48,.45)*capLight*.040*pre*capReveal;
+
+  // A soft patch near the upper edge is an independent reflection.
+  vec2 teal=vec2(x/.31,(y-.20-.16*smoothstep(-2.80,-1.90,sinceEntry)
+                              +.12*smoothstep(-1.65,-.70,sinceEntry))/.14);
+  light+=vec3(.13,.38,.36)*exp2(-dot(teal,teal))*.025*pre;
+
+  // The oblique reflection stretches vertically as the source crosses the top.
+  // A broad rust inner edge and a soft cyan outer edge overlap imperfectly.
+  float glass=smoothstep(-.67,-.23,sinceEntry);
+  vec2 center=vec2(0.0,.265-.25*offAxis+.085*approach);
+  vec2 ellipse=vec2(.84+.19*glass+.09*warm,.60+.34*glass+.06*warm+.18*approach);
+  vec2 q=(screen-center)/ellipse;
+  float d=length(vec2(q.x*(1.0+.13*q.y),q.y))-1.0;
+  float sides=smoothstep(.15,.71,abs(q.x));
+  float aperture=clamp(.14+.65*sides-.49*q.y,0.0,1.0);
+  float innerBand=(d+.041)/(.168-.054*warm);
+  float outerBand=(d-.067)/(.117-.032*warm+.023*approach);
+  float broad=exp2(-innerBand*innerBand);
+  float fringe=exp2(-outerBand*outerBand);
+  float rimGain=1.0-.47*smoothstep(.18,.88,sinceEntry);
+  light+=glass*aperture*rimGain*(broad*mix(vec3(.34,.36,.24),vec3(.54,.28,.16),warm)*.030
+                                +fringe*vec3(.12,.35,.43)*.024);
+
+  // A diffuse rose reflection appears under the blue flash.
+  float rose=smoothstep(-.29,-.125,sinceEntry)*(1.0-smoothstep(.035,.23,sinceEntry));
+  vec2 rosy=vec2(x/.39,(y+.91-.075*warm)/.21);
+  light+=vec3(.67,.35,.39)*exp2(-dot(rosy,rosy))*.061*rose;
+  // Three overlapping aperture images travel along the vertical optical axis.
+  if (sinceEntry>.042 && sinceEntry<1.08) {
+    float slip=1.0-offAxis;
+    vec2 upperGhost=vec2(x,y-(-.145+.39*slip));
+    vec2 middleGhost=vec2(x,y-(-.37+.56*slip));
+    vec2 lowerGhost=vec2(x,y-(-.72+.75*slip));
+    float upper=smoothstep(.085,.27,sinceEntry)*(1.0-smoothstep(.49,1.08,sinceEntry));
+    float middle=smoothstep(.052,.20,sinceEntry)*(1.0-smoothstep(.40,.89,sinceEntry));
+    float lower=smoothstep(.042,.23,sinceEntry)*(1.0-smoothstep(.36,.74,sinceEntry));
+    light+=vec3(.52,.24,.22)*upper*.033*entranceGhostDisc(upperGhost,.112+.015*slip,.28);
+    light+=vec3(.47,.41,.18)*middle*.039*entranceGhostDisc(middleGhost,.160+.027*slip,.24);
+    light+=vec3(.70,.31,.15)*lower*.043*entranceGhostDisc(lowerGhost,.227+.034*slip,.22);
   }
-  vec3 linear=energy*crossTrack*along/(6.2831853*sigma*sigma);
-  vec3 mapped=1.-exp(-linear);
-  pixel=vec4(mix(12.92*mapped,1.055*pow(mapped,vec3(1./2.4))-.055,greaterThan(mapped,vec3(.0031308))),0.);
+  return light*gain;
+}
+
+vec3 entranceStarlight(vec2 screen) {
+  vec2 source=vec2(0.0,-pose.y/max(.001,pose.z*pose.w));
+  vec2 d=screen-source;
+  float r2=dot(d,d);
+  float fieldRadius=length(source*vec2(res.y/res.x,.87));
+  float fieldTransmission=1.0-smoothstep(.98,1.60,fieldRadius);
+  float approach=1.0-exp2(-1.44*max(0.0,entrancePrism.x-.892857));
+  float focusWake=4.0*approach*(1.0-approach);
+  float shine=entranceBeacon.y*(.36+.64*fieldTransmission)*(1.0+.51*focusWake);
+  float pixel=2.0/res.y;
+  float collapse=entranceBeacon.z;
+  float sinceEntry=entrancePrism.w;
+  float whiteHalo=entranceOptics.w;
+  float haloRadiance=whiteHalo*whiteHalo*shine;
+  float resolvedStar=.0067+.0036*whiteHalo+.0175*approach*approach;
+  float coreRadius=max(.73*pixel,mix(resolvedStar,.0021,collapse));
+  float core=entranceMoffat(r2,coreRadius,2.35);
+  float haloRadius=mix(.087,.065,smoothstep(.16,1.90,sinceEntry))+.024*focusWake;
+  float skirt=2.0*entranceMoffat(r2,haloRadius,1.73)
+             +.29*entranceMoffat(r2,.169+.044*approach,2.20);
+  float coolExposure=entrancePrism.z;
+  vec3 color=mix(vec3(1.0,.955,.875),vec3(.65,.83,1.0),coolExposure);
+  float redshift=smoothstep(.61,1.0,collapse)*smoothstep(.09,.32,entranceOptics.x);
+  color=mix(color,vec3(1.0,.38,.14),redshift*.86);
+  vec3 light=color*core*10.2*entranceBeacon.x*(1.0-.28*redshift);
+  // The existing stellar light tightens before the center loses visibility.
+  float pinch=smoothstep(.08,.42,collapse)*(1.0-smoothstep(.53,.91,collapse));
+  float compressed=entranceMoffat(r2,mix(.065,.011,collapse),1.86);
+  light+=vec3(1.0,.68,.50)*compressed*.32*pinch*entranceBeacon.x;
+  light+=mix(vec3(1.0,.94,.89),vec3(.75,.88,1.0),coolExposure)*skirt*haloRadiance;
+
+  float aspect=res.x/res.y;
+  float compression=1.0-.43*focusWake;
+  float axisFalloff=exp2(-abs(d.x)*mix(2.68,4.76,approach)/max(1.1,aspect));
+  float y=abs(d.y);
+  float profile=exp2(-y/max(.86*pixel,.0027*compression));
+  float shoulders=exp2(-y/(.014+.012*focusWake)-abs(d.x)*3.82);
+  float streak=entranceOptics.z*fieldTransmission;
+  light+=vec3(1.0,.92,.80)*(.56*profile*axisFalloff+.144*shoulders)*streak;
+  // A faint blue shoulder remains under the white horizontal line.
+  float fringe=exp2(-abs(d.y+.0041)/.0057)*axisFalloff;
+  light+=vec3(.29,.62,1.0)*fringe*.058*streak;
+
+  // An asymmetric ridge near the limb softens into an oval skirt.
+  // Its broad profile avoids long repeated radial spikes as the flare recedes.
+  vec2 caustic=d-vec2(-.017,.009);
+  float along=dot(caustic,vec2(.84,.54));
+  float across=dot(caustic,vec2(-.54,.84));
+  float smear=exp2(-along*along/.0036-across*across/.00014);
+  light+=vec3(.85,.93,1.0)*smear*.21*haloRadiance*(1.0-.66*approach);
+  float veil=.058*entranceMoffat(r2,.52,2.25)+.027*entranceMoffat(r2,1.10,2.35);
+  light+=mix(vec3(.90,.85,.78),vec3(.56,.72,1.0),coolExposure)*veil*shine*(.07+.93*whiteHalo*whiteHalo);
+  // A wide pale reflection peaks first, then gives way to a more localized blue wash.
+  float pale=smoothstep(-.70,-.305,sinceEntry)*(1.0-smoothstep(-.220,-.127,sinceEntry));
+  vec2 paleXY=d*vec2(1.10,.82);
+  float paleDistance=dot(paleXY,paleXY);
+  float wideSpill=entranceMoffat(paleDistance,.79,2.03);
+  float grazingHead=entranceMoffat(paleDistance,.43,1.80);
+  light+=vec3(.68,.76,.83)*(.064*wideSpill+.184*grazingHead)*pale;
+  vec2 blueXY=d*vec2(1.05,.83);
+  float blueSpill=entranceMoffat(dot(blueXY,blueXY),.66,1.87);
+  light+=vec3(.30,.54,.95)*blueSpill*.112*coolExposure;
+  vec2 hot=d+vec2(.027,-.021)*clamp(fieldRadius+.28,0.0,1.0);
+  vec2 cool=d-vec2(.033,.012)*clamp(fieldRadius+.32,0.0,1.0);
+  light+=haloRadiance*(vec3(.84,.49,.29)*.051*entranceMoffat(dot(hot,hot),.065,2.4)
+              +vec3(.27,.56,.80)*.038*entranceMoffat(dot(cool,cool),.142,2.3));
+
+  return light+entrancePrismLight(screen,source,approach);
 }
 `;
 
@@ -178,7 +304,11 @@ vec4 integrate(vec3 ray){
  vec3 color=vec3(0.);
  float tau=1.;
  float blocked=1.-ss(horizon-.012,horizon+.012,impact);
- float heating=ss(15.5,18.7,intro);
+ // The light source, reflecting gas and hot infalling gas have distinct clocks.
+ float envelope=(1.-.33*core.z)*core.w;
+ float pinch=ss(.08,.53,entranceBeacon.z);
+ float early=ss(.10,.43,core.x), deep=ss(.27,.88,core.x);
+ float heatGain=ss(15.5,18.7,intro);
  for(int i=0;i<N;i++,pos+=ray*ds){
    float r=max(1e-6,length(pos));
    if(r*sqrt(r)+.615*core.y>1.)continue;
@@ -207,20 +337,29 @@ vec4 integrate(vec3 ray){
    float gasMass=dot(pigment,vec3(.30,.53,.17))*(1.-ss(.37,.87,abs(g.z)))+.21*length(wing);
    float density=gasMass*detail+.49*(nearArm+.86*longArm)*(.051+strand+.24*knots);
    float compression=clamp(pow(start/max(r,.04),1.5),1.,4.6);
-   float encounter=ss(.003,.52,core.x);
-
-
+   float front=1.-ss(-.63,-.20,rest.z);
+   float reveal=mix(deep,early,ss(.08,.83,front));
    float outside=ss(horizon,horizon+.042,r)*(1.-blocked*ss(-.043,.043,pos.z));
-   float opacity=1.-exp(-ds*density*edge*compression*(3.3+4.2*dust)*encounter*outside);
-   float heat=exp(-max(0.,r-horizon)*11.)*heating;
-   vec3 temp=mix(vec3(.98,.44,.164),vec3(.20,.49,1.),ss(-.56,.6,g.x+.32*g.z));
-   temp=mix(temp,pigment/(.04+max(pigment.r,max(pigment.g,pigment.b))),.38);
-   temp=mix(temp,vec3(1.,.864,.665),.42*heat+.23*exp(-r*3.));
-   float illumination=.12+.86/(1.+9.*r*r);
-   float starLight=(.36+.64*core.w)*(.83+.17*core.z);
-   float emission=illumination*starLight*(.18+.95*knots+.86*strand);
-   emission+=heat*(.041+.23*strand+.14*knots)*compression;
-   emission*=1.-dust*.87;
+   float extinction=density*edge*(2.12+2.72*dust)*mix(1.,compression,.38+.37*pinch);
+   float opacity=1.-exp(-ds*extinction*outside);
+   float fade=1.-.88*dust;
+   float radius2=sq(r*gasRadius);
+   float illumination=1./(1.+.59*radius2);
+   float proximity=1./(1.+.43*radius2);
+   float fibers=strand*ss(.23,.7,n);
+   float hue=ss(-.49,.62,g.x+.25*g.y+.23*g.z+.46*warp.z);
+   vec3 temp=mix(vec3(.91,.55,.31),vec3(.40,.47,.71),hue);
+   temp=mix(temp,pigment/(.04+max(pigment.r,max(pigment.g,pigment.b))),.28);
+   temp=mix(temp,vec3(.95,.86,.74),.55*illumination*envelope);
+   temp=mix(temp,vec3(.67,.53,.38),.48*entranceOptics.x);
+   float emission=(.066+illumination*(.39+.18*min(2.5,entranceBeacon.x))*envelope)*fade;
+   emission+=.29*nearArm*(.24+.76*fibers)*envelope*(1.-.66*sat(core.y));
+   emission*=.46+.86*fibers+.45*knots;
+   emission+=.32*pinch*(compression-1.)*proximity*(.22+.78*fibers)*fade*envelope;
+   float limb=1.-ss(.04,.89,max(0.,r-horizon)*gasRadius);
+   emission+=.32*entranceOptics.x*limb*(.12+.88*fibers)*fade;
+   emission+=heatGain*exp(-max(0.,r-horizon)*11.)*(.043+.18*fibers)*compression;
+   emission*=reveal;
    // Foreground gas can cover the growing shadow until it actually crosses
    // the capture surface. Light emitted closest to the limb is redshifted.
    float escape=mix(1.,ss(.42,1.13,impact/max(.0002,horizon)),entranceOptics.x);
@@ -228,7 +367,8 @@ vec4 integrate(vec3 ray){
    tau*=1.-opacity;
    if(tau<.018)break;
  }
- return vec4(sqrt(max(color,vec3(0))),tau);
+ // Attenuation and re-emission turn on together as the front veil enters focus.
+ return vec4(sqrt(max(color*entranceBeacon.w,vec3(0))),mix(1.,tau,entranceBeacon.w));
 }
 void main(){
  vec2 slope=(2.*gl_FragCoord.xy/side-1.)*span;
@@ -391,112 +531,20 @@ vec3 horizon(vec2 p,float radius){
  return (fiber*dawn+limb)*light.w;
 }
 
-float entranceMoffat(float r2,float radius,float power) {
-  return pow(1.0+r2/(radius*radius),-power);
-}
-
-vec3 entranceStarlight(vec2 screen) {
-  vec2 source=projectWorld(vec3(0.,0.,subject),pose).xy;
-  vec2 d=screen-source;
-  float r2=dot(d,d);
-  float fieldRadius=length(source*vec2(res.y/res.x,.87));
-  float fieldTransmission=1.0-smoothstep(.98,1.60,fieldRadius);
-  float approach=1.0-exp2(-1.44*max(0.0,entrancePrism.x-.892857));
-  float focusWake=4.0*approach*(1.0-approach);
-  float shine=entranceBeacon.y*(.36+.64*fieldTransmission)*(1.0+.51*focusWake);
-  float pixel=2.0/res.y;
-  float collapse=entranceBeacon.z;
-  float sinceEntry=entrancePrism.w;
-  float whiteHalo=entranceOptics.w;
-  float haloRadiance=whiteHalo*whiteHalo*shine;
-  float resolvedStar=.0054+.0028*whiteHalo+.0145*approach*approach;
-  float coreRadius=max(.73*pixel,mix(resolvedStar,.0021,collapse));
-  // Finite photosphere. The optical image blends from unresolved to
-  // limb darkened as the camera approaches and tightens during collapse.
-  float normalized2=r2/(coreRadius*coreRadius);
-  float limb=sqrt(max(0.0,1.0-normalized2));
-  float disc=(.36+.64*limb)*(1.0-smoothstep(.76,1.19,normalized2));
-  float core=mix(entranceMoffat(r2,coreRadius,2.35),disc*.51+.49*entranceMoffat(r2,coreRadius,1.82),
-    .75*smoothstep(1.0,4.0,coreRadius/pixel));
-  float haloRadius=mix(.087,.065,smoothstep(.16,1.90,sinceEntry))+.024*focusWake;
-  float skirt=2.0*entranceMoffat(r2,haloRadius,1.73)
-             +.29*entranceMoffat(r2,.169+.044*approach,2.20);
-  float coolExposure=entrancePrism.z;
-  vec3 color=mix(vec3(1.0,.955,.875),vec3(.65,.83,1.0),coolExposure);
-  float redshift=smoothstep(.61,1.0,collapse)*smoothstep(.09,.32,entranceOptics.x);
-  color=mix(color,vec3(1.0,.38,.14),redshift*.86);
-  vec3 light=color*core*10.2*entranceBeacon.x*(1.0-.28*redshift);
-  // The existing stellar light tightens before the center loses visibility.
-  float pinch=smoothstep(.08,.42,collapse)*(1.0-smoothstep(.53,.91,collapse));
-  float compressed=entranceMoffat(r2,mix(.065,.011,collapse),1.86);
-  light+=vec3(1.0,.72,.51)*compressed*.48*pinch*entranceBeacon.x;
-  float hot=smoothstep(.25,.88,collapse);
-  float radius=mix(.075,.029,hot);
-  float scatter=entranceMoffat(r2,radius,1.76)*(.044+.18*hot)
-                +.008*entranceMoffat(r2,.27,2.2);
-  light+=mix(vec3(.86,.89,1.0),vec3(1.0,.70,.39),hot)*scatter*entranceBeacon.x;
-  light+=mix(vec3(1.0,.94,.89),vec3(.75,.88,1.0),coolExposure)*skirt*haloRadiance;
-
-  // Once the stellar glare has died away only the contracting core and
-  // compact scattered light remain, with no screen-wide lens response.
-  if (shine==0.0 && entranceOptics.z==0.0 && sinceEntry>.16 && entrancePrism.y==0.0) return light;
-  float aspect=res.x/res.y;
-  float compression=1.0-.43*focusWake;
-  float axisFalloff=exp2(-abs(d.x)*mix(4.8,6.6,approach))*(1.0-smoothstep(.45,1.0,abs(d.x)/aspect));
-  float y=abs(d.y);
-  float profile=exp2(-y/max(.86*pixel,.0027*compression));
-  float shoulders=exp2(-y/(.014+.012*focusWake)-abs(d.x)*3.82);
-  float streak=.60*entranceOptics.z*fieldTransmission;
-  light+=vec3(1.0,.92,.80)*(.56*profile*axisFalloff+.144*shoulders)*streak;
-  // A faint blue shoulder remains under the white horizontal line.
-  float fringe=exp2(-abs(d.y+.0041)/.0057)*axisFalloff;
-  light+=vec3(.29,.62,1.0)*fringe*.058*streak;
-
-  // An asymmetric ridge near the limb softens into an oval skirt.
-  // Its broad profile avoids long repeated radial spikes as the flare recedes.
-  vec2 caustic=d-vec2(-.017,.009);
-  float along=dot(caustic,vec2(.84,.54));
-  float across=dot(caustic,vec2(-.54,.84));
-  float smear=exp2(-along*along/.0036-across*across/.00014);
-  light+=vec3(.85,.93,1.0)*smear*.21*haloRadiance*(1.0-.66*approach);
-  float veil=.058*entranceMoffat(r2,.52,2.25)+.027*entranceMoffat(r2,1.10,2.35);
-  light+=mix(vec3(.90,.85,.78),vec3(.56,.72,1.0),coolExposure)*veil*shine*(.07+.93*whiteHalo*whiteHalo);
-  // A wide pale reflection peaks first, then gives way to a more localized blue wash.
-  float pale=smoothstep(-.82,-.28,sinceEntry)*(1.0-smoothstep(-.28,.16,sinceEntry));
-  vec2 paleXY=d*vec2(1.10,.82);
-  float paleDistance=dot(paleXY,paleXY);
-  float wideSpill=entranceMoffat(paleDistance,.79,2.03);
-  float grazingHead=entranceMoffat(paleDistance,.43,1.80);
-  light+=vec3(.68,.76,.83)*(.036*wideSpill+.096*grazingHead)*pale;
-  vec2 blueXY=d*vec2(1.05,.83);
-  float blueSpill=entranceMoffat(dot(blueXY,blueXY),.66,1.87);
-  light+=vec3(.30,.54,.95)*blueSpill*.055*coolExposure;
-  vec2 warmLobe=d+vec2(.027,-.021)*clamp(fieldRadius+.28,0.0,1.0);
-  vec2 cool=d-vec2(.033,.012)*clamp(fieldRadius+.32,0.0,1.0);
-  light+=haloRadiance*(vec3(.84,.49,.29)*.051*entranceMoffat(dot(warmLobe,warmLobe),.065,2.4)
-              +vec3(.27,.56,.80)*.038*entranceMoffat(dot(cool,cool),.142,2.3));
-
-  // Off-axis internal scattering follows the same source as it crosses
-  // the top edge. No independent discs or hand-animated colour patches.
-  vec2 reflected=screen+source*vec2(.39,.48);
-  float grazing=entrancePrism.y*smoothstep(.12,1.0,source.y);
-  light+=vec3(.37,.50,.65)*grazing*.009*entranceMoffat(dot(reflected,reflected),.47,2.0);
-  return light;
-}
+${openingLight}
 
 uniform sampler2D medium;
 uniform float span;
 vec3 develop(vec3 linear){
  vec3 x=max(vec3(0.),linear);
- float peak=max(x.r,max(x.g,x.b));
- vec3 y=mix(1.-exp(-x),x*(1.-exp(-peak))/max(peak,.0000001),.46*(1.-ss(1.6,12.,peak)));
+ vec3 y=1.-exp(-x);
  return mix(12.92*y,1.055*pow(y,vec3(1./2.4))-.055,greaterThan(y,vec3(.0031308)));
 }
 void main(){
  vec2 p=(2.*gl_FragCoord.xy-res)/res.y;
  float r=length(p), cone=critical(), radius=tan(cone)/focal;
  float capture=ss(radius-1./res.y,radius+1./res.y,r);
- vec3 c=vec3(.005,.01,.021)*ss(0.,1.6,intro);
+ vec3 c=vec3(.005,.01,.021)*light.y;
  if(intro>17.5){
    vec2 pos=p-force(p)*.32;
    float theta=atan(length(pos)*focal);
@@ -506,7 +554,8 @@ void main(){
    float lon=atan(ray.x,ray.z)+yaw;
    vec2 sky=vec2(lon,asin(clamp(ray.y,-1.,1.)));
    vec3 glow=milkyWay(sky,p);
-   c+=glow*light.y;
+   float rimResponse=1.+.08*entranceOptics.y*exp(-abs(r-radius)*res.y/8.);
+   c+=glow*light.y*rimResponse;
    if(r<radius+.49&&r>radius-.016)c+=horizon(p,radius);
    if(event.x>2.)c+=transient(sky);
    for(int i=0;i<8;i++){
@@ -531,12 +580,15 @@ void main(){
    float penumbra=radius*(1.-entranceOptics.x)*.37+1.45/res.y;
    float visible=mix(1.,ss(-penumbra,penumbra,r-radius),entranceOptics.x);
    vec3 nearField=density.rgb*density.rgb*visible;
-   if(intro<19.55&&entrancePrism.w>-1.04)
+   if(fieldGain>0.)
+     nearField+=crossingEntranceStars(p,entranceRay(p,pose.w,pose.yz));
+   // The bottom cap and the upper reflection precede direct visibility.
+   if(entrancePrism.y>0.||entranceBeacon.x>0.||entranceBeacon.y>0.)
      nearField+=entranceStarlight(p)*sqrt(density.a);
    vec3 emit=develop(nearField*exposure);
    c=c*density.a*(1.-emit)+emit;
  }
- c+=vec3((hash(gl_FragCoord.xy)-.5)/255.);
+ c+=vec3((hash(gl_FragCoord.xy)-.5)*light.y/255.);
  outColor=vec4(max(c,vec3(0)),1.);
 }`;
 
