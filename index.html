@@ -7,10 +7,10 @@
 <title>AEON · 天底</title>
 <link rel="icon" href="data:,">
 <link rel="preload" href="assets/first.bin" as="fetch" crossorigin>
-<link rel="stylesheet" href="design.css?v=4">
+<link rel="stylesheet" href="design.css?v=5">
 </head>
 <body>
-<canvas id="sky" aria-label="实时银河与黑洞引力透镜。左键拖动释放流星，左右键同时按住横拖环绕，点击扰动星点。"></canvas>
+<canvas id="sky" aria-label="实时银河与黑洞引力透镜。左键快速划动并松开释放流星，左右键同时按住横拖环绕，点击扰动星点。"></canvas>
 <div id="load" role="status"><i class="mark"></i><span>AEON</span></div>
 <div id="ui" hidden>
 <header>
@@ -28,8 +28,8 @@
  <label>渲染精度<select id="quality"><option value="1">原生</option><option value="0.8">均衡</option><option value="0.6">节能</option></select></label>
  <label>自动天象<select id="auto"><option value="0">关闭</option><option value="1">稀疏展演</option><option value="2">密集展演</option></select></label>
  <label>超新星<select id="profile"><option value="0">远观光变</option><option value="1" selected>不对称抛射</option><option value="2">撞击周围气体</option><option value="3">流体抛射</option></select></label>
- <p>左键拖动后松手释放流星，甩得越快，流星越快。按住鼠标左右键横拖环绕，滚轮缩放。触屏单指划出流星，双指横拖环绕。</p>
- <p>每颗流星有 2% 的概率带出流星雨。点击震开星点，空格暂停，H 隐藏界面。</p>
+ <p>按住左键快速划过一段距离，松手释放流星。慢拖或停住再松手不会触发。按住鼠标左右键横拖环绕，滚轮缩放。触屏单指快划释放流星，双指横拖环绕。</p>
+ <p>天象会随星空一起移动。每颗主流星有 2% 的概率带出流星雨。点击震开星点，空格暂停，H 隐藏界面。</p>
  <div class="meta"><button id="reset">恢复默认视角</button><a href="credits.txt" target="_blank" rel="noopener">星图来源 ↗</a></div>
 </section>
 <footer>
@@ -41,6 +41,7 @@
  <button data-kind="5"><svg><ellipse cx="12" cy="12" rx="10" ry="6" transform="rotate(-32 12 12)"/><ellipse cx="12" cy="12" rx="5.7" ry="3.5" transform="rotate(-32 12 12)"/><circle cx="12" cy="12" r=".7"/></svg>光回声</button>
  <button data-kind="6"><svg><path d="m12 1 1 8 7-5-5 7 8 1-8 1 5 7-7-5-1 8-1-8-7 5 5-7-8-1 8-1-5-7 7 5Z"/></svg>超新星</button>
  </div>
+ <div id="queue" hidden role="status"></div>
  <div id="rail"><input aria-label="播放进度" id="seek" type="range" min="0" max="1" step="0.0001" value="0"></div>
  <div class="deck">
   <div class="transport">
@@ -55,10 +56,10 @@
  </div>
 </footer>
 </div>
-<script src="optics.js?v=4"></script>
-<script src="shaders.js?v=4"></script>
-<script src="events.js?v=4"></script>
-<script src="renderer.js?v=4"></script>
-<script src="main.js?v=4"></script>
+<script src="optics.js?v=5"></script>
+<script src="shaders.js?v=5"></script>
+<script src="events.js?v=5"></script>
+<script src="renderer.js?v=5"></script>
+<script src="main.js?v=5"></script>
 </body>
 </html>

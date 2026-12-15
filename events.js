@@ -27,34 +27,48 @@ function makeLeader(aspect,random){
   const speed=1.09+random()*.29;
   return {x:midX-dx*run*.5,y:midY-dy*run*.5,dx,dy,run,speed,at:.12,flux:1.57,pre:0};
 }
+// Record only positions while held. All validation and momentum estimation
+// happen on pointerup. Distances use the viewport's short edge as one unit.
+const flick={travel:.09,efficiency:.72,windowMs:110,threshold:.95};
 function launchStroke(points,width,height){
   if(points.length<2)return null;
-  const first=points[0], last=points.at(-1), span=Math.hypot(last.x-first.x,last.y-first.y);
-  const edge=Math.min(width,height);
-  if(span<Math.max(7,.015*edge))return null;
-  // Weight the release, not the amount of time the button was held.
-  // The samples share the browser's monotonic clock and include the pointerup.
-  let vx=0,vy=0,total=0;
-  for(let i=points.length-2;i>=0;i--){
-    const p=points[i],q=points[i+1];
-    const age=last.t-q.t;
-    if(age>135)break;
-    const dt=Math.max(1,q.t-p.t);
-    const w=Math.exp(-age/64)*Math.min(dt,50);
-    vx+=(q.x-p.x)*w/dt;vy+=(p.y-q.y)*w/dt;total+=w;
+  const first=points[0],last=points.at(-1),edge=Math.min(width,height);
+  const elapsed=last.t-first.t;
+  const x=last.x-first.x,y=first.y-last.y,span=Math.hypot(x,y);
+  if(edge<=0||elapsed<=0||span<Math.max(8,edge*flick.travel))return null;
+  let length=0;
+  const cut=Math.max(first.t,last.t-flick.windowMs);
+  let tx=first.x,ty=first.y;
+  for(let i=1;i<points.length;i++){
+    const a=points[i-1],b=points[i];
+    length+=Math.hypot(b.x-a.x,b.y-a.y);
+    if(a.t<=cut&&cut<=b.t){
+      const k=(cut-a.t)/Math.max(.001,b.t-a.t);
+      tx=a.x+(b.x-a.x)*k;ty=a.y+(b.y-a.y)*k;
+    }
   }
-  const norm=Math.hypot(vx,vy);
-  if(!total||norm<.0001)return null;
-  const dx=vx/norm,dy=vy/norm;
-  const speedPx=1000*norm/Math.max(12,total);
-  const impulse=1-Math.exp(-speedPx/(1.52*edge));
-  const speed=(.61+2.85*impulse)*Math.min(1,Math.sqrt(width/height));
+  const efficiency=span/length;
+  if(efficiency<flick.efficiency)return null;
+  // Interpolation makes the estimate independent of the pointer sampling rate.
+  // A stale release or a reversal has no useful forward momentum.
+  const ax=x/span,ay=y/span;
+  const scale=1000/(edge*Math.max(12,last.t-cut));
+  const vx=(last.x-tx)*scale,vy=(ty-last.y)*scale;
+  const forward=vx*ax+vy*ay;
+  if(forward<=.35*flick.threshold)return null;
+  const average=span*1000/(edge*Math.max(12,elapsed));
+  const momentum=(.60*average+.40*forward)*efficiency;
+  if(!(momentum>flick.threshold))return null;
+  const ux=.6*average*ax+.4*vx,uy=.6*average*ay+.4*vy;
+  const norm=Math.hypot(ux,uy),dx=ux/norm,dy=uy/norm;
+  const impulse=1-Math.exp(-(momentum-flick.threshold)/1.65);
+  const speed=(.94+2.52*impulse)*Math.min(1,Math.sqrt(width/height));
   const run=speed*(.74-.18*impulse);
-  const pre=.17;
-  const back=run*pre*(1.17-.17*pre);
+  const pre=.17, back=run*pre*(1.17-.17*pre);
   return {x:(2*last.x-width)/height-dx*back,y:1-2*last.y/height-dy*back,
     dx,dy,run,speed,pre,at:0,flux:1.05+.85*impulse};
 }
+
 function meteorTrain(leader,aspect,random,preview=false){
   const rain=preview||random()<showerChance;
   let choice=random()*families.reduce((s,f)=>s+f.weight,0);

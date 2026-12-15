@@ -168,12 +168,15 @@ async function createUniverse(canvas,refresh){
    gl.uniform2f(loc.res,width,height);
    for(const key in values){
      if(!loc[key])continue;
-     if(['profile','nMemory','pass'].includes(key))gl.uniform1i(loc[key],values[key]);
+     if(['nEvents','nMemory','pass'].includes(key))gl.uniform1i(loc[key],values[key]);
      else if(typeof values[key]==='number')gl.uniform1f(loc[key],values[key]);
      else if(values[key].length)gl.uniform4fv(loc[key],values[key]);
    }
    return loc;
  }
+ const phenomena=new Float32Array(skySlots*4);
+ const fronts=new Float32Array(skySlots*4);
+ const variants=new Float32Array(skySlots*4);
  function render(s){
    const ratio=Math.min(2,devicePixelRatio)*s.quality;
    const fit=Math.min(ratio,3840/innerWidth,2560/innerHeight);
@@ -188,8 +191,15 @@ async function createUniverse(canvas,refresh){
    const state=optics(s.intro,s.orbit?Math.PI*2/s.orbit:0,framing);
    const dist=27.4-state.pose[0];
    const span=4.16/Math.sqrt(dist*dist-4.16**2);
+   for(let i=0;i<s.sky.length;i++){
+     const e=s.sky[i], k=4*i;
+     phenomena.set([e.kind,e.age/durations[e.kind],...e.origin],k);
+     fronts.set(explosionWave(e.kind,e.age,e.seed),k);
+     variants.set([e.profile,e.natural?1:0,0,0],k);
+   }
    const current={...s,...state,span,yaw:s.yaw+state.orbit,
-     nMemory:s.history.length,memory:s.history.flat(),event:[s.kind,s.phase,s.longitude,s.latitude]};
+     nMemory:s.history.length,memory:s.history.flat(),
+     nEvents:s.sky.length,phenomena,fronts,variants};
    gl.disable(gl.BLEND);
    gl.bindVertexArray(null);
    const hasGas=state.entranceBeacon[3]>0&&s.intro<22.88;

@@ -5,7 +5,8 @@ const reduce=matchMedia('(prefers-reduced-motion:reduce)').matches;
 const DEG=Math.PI/180, initialYaw=346*DEG, durations=[26,2.7,10.5,16,18,21,30];
 const labels=['入场',...Array.from(document.querySelectorAll('[data-kind]'),el=>el.textContent.trim())];
 const randomSky=query.has('seed')?seededSky(Number(query.get('seed'))):Math.random;
-let skyCone, tracks=[], throws=[], eventSeed=0;
+const activeEvents=[],pending=[];
+let skyCone,throws=[],nextQueued=0;
 const defaults={orbit:reduce?0:1200,auto:0,profile:1,quality:1,exposure:1,band:1,dawn:1,zoom:1,gravity:.56};
 const settings={...defaults};
 let historyLog=[];
@@ -20,8 +21,8 @@ function save(){
  }catch{}
 }
 const skip=query.get('intro')==='off'||(reduce&&query.get('intro')!=='on');
-let timeline=skip?26:0,kind=0,paused=query.has('frame'),now=0,yaw=initialYaw,origin=[0,0],drag=null;
-let nextReadout=0,manualHide=false,lastInput=performance.now(),lastFrame=0,velocity=0,natural=false,wait=5,dirty=true;
+let introTime=skip?26:0,paused=query.has('frame'),now=0,yaw=initialYaw,drag=null;
+let nextReadout=0,manualHide=false,lastInput=performance.now(),lastFrame=0,velocity=0,wait=5,dirty=true;
 let cursor=[0,0,0],target=[0,0,0],wave=[0,0,12,0];
 const pct=(el,t)=>el.style.setProperty('--pct',100*t+'%');
 const sliders=[['zoom','放大',65,150],['exposure','曝光',45,175],['band','银河亮度',0,180],['dawn','晨曦光丝',0,210],['gravity','光标引力',0,100]];
@@ -43,6 +44,10 @@ for(const key in defaults)$(key).oninput=()=>{
  settings[key]=Number($(key).value)/($(key).type==='range'?100:1);
  if(key==='auto')wait=5;
  if(key==='orbit')velocity=0;
+ if(key==='profile'){
+   const nova=activeEvents.findLast(item=>item.kind===6);
+   if(nova)nova.profile=settings.profile;
+ }
  sync();save();
 };
 function togglePanel(show){
@@ -61,39 +66,102 @@ function wake(){
  if(!manualHide)document.body.classList.remove('quiet');
 }
 function play(){paused=!paused;dirty=true;wake()}
-function start(type=0,elapsed=0,isNatural=false,random=randomSky){
- kind=type;timeline=elapsed;natural=isNatural;paused=false;dirty=true;
- const aspect=innerWidth/innerHeight;
- tracks=[];
- if(type===1||type===2){
-   tracks=meteorTrain(makeLeader(aspect,random),aspect,random,type===2);
-   kind=tracks.length>1?2:1;
- }
- origin=eventSource(type,yaw,settings.zoom,aspect,random,skyCone);
- eventSeed=(type===5||type===6)?random()*6.283185:0;
- if(!type)throws=[];
- if(kind&&!isNatural)velocity=0;
- if(!type&&elapsed===0){yaw=initialYaw;velocity=0;wave[2]=12}
- if(!isNatural){closeMenus();wake()}
+// The observer, entrance and each phenomenon have separate playheads.
+// Only an explicit preview can occupy the transport after the entrance.
+function focusedEvent(){
+ if(introTime<26)return null;
+ return activeEvents.findLast(e=>!e.natural)??null;
 }
-function finish(){
- if(natural&&(kind===4||kind===6&&settings.profile>0)){
-    historyLog.push([...origin,kind,settings.profile]);historyLog=historyLog.slice(-8);save();
+function skyFull(){
+ return activeEvents.filter(e=>e.kind>=3).length>=skySlots;
+}
+function beginEvent(type,age=0,natural=false,random=randomSky){
+ const aspect=innerWidth/innerHeight;
+ const tracks=type<3?meteorTrain(makeLeader(aspect,random),aspect,random,type===2):[];
+ const kind=tracks.length>1?2:type;
+ // A stable celestial direction follows the sky. Account for the observer's
+ // travel up to the initial flash, especially on the two-minute orbit.
+ const delay=kind===6?2.1:kind===5 ? .65 : 0;
+ const ahead=settings.orbit?delay*2*Math.PI/settings.orbit:0;
+ const origin=eventSource(kind,yaw+ahead,settings.zoom,aspect,random,skyCone);
+ const seed=(kind===5||kind===6)?random()*6.283185:0;
+ const item={kind,age,tracks,origin,seed,natural,profile:settings.profile};
+ activeEvents.push(item);
+ dirty=true;
+ return item;
+}
+function preview(type,age=0){
+ closeMenus();wake();
+ if(type>=3&&(introTime<26||skyFull()||pending.length)){
+   // During the entrance the distant sky is still dark. Accept requests
+   // now and expose them after the reveal, without seeking the camera.
+   if(!pending.some(q=>q.type===type))pending.push({type,age});
+   dirty=true;
+   return;
  }
- kind=0;timeline=26;natural=false;tracks=[];dirty=true;
- wait=settings.auto===2?6:Math.max(4,-Math.log(1-Math.random())*19);
+ beginEvent(type,age);
+}
+function restart(){
+ activeEvents.length=0;pending.length=0;throws=[];
+ introTime=0;velocity=0;yaw=initialYaw;wave[2]=12;
+ paused=false;dirty=true;wait=5;nextQueued=0;
+ closeMenus();wake();
+}
+function endEvent(item,completed){
+ if(completed&&item.natural&&(item.kind===4||item.kind===6&&item.profile>0)){
+    historyLog.push([...item.origin,item.kind,item.profile]);
+    historyLog=historyLog.slice(-8);save();
+ }
+ activeEvents.splice(activeEvents.indexOf(item),1);
+ dirty=true;
+}
+function advanceEvents(dt,steadyDt){
+ for(let i=activeEvents.length-1;i>=0;i--){
+   const item=activeEvents[i];
+   item.age+=dt;
+   if(item.age>=durations[item.kind])endEvent(item,true);
+ }
+ if(introTime<26)return;
+ if(pending.length&&now>=nextQueued&&!skyFull()){
+   const request=pending.shift();
+   beginEvent(request.type,request.age);
+   nextQueued=now+2.5;
+ }
+ if(!settings.auto)return;
+ wait-=steadyDt;
+ if(wait<=0&&!skyFull()){
+   const event=beginEvent(nextSkyEvent(randomSky,settings.auto===2),0,true);
+   wait=durations[event.kind]+(settings.auto===2?6:Math.max(4,-Math.log(1-randomSky())*19));
+ }
+}
+function seekTo(value,step=false){
+ const item=focusedEvent();
+ if(item){
+   item.age=clamp01(step?(item.age+value)/durations[item.kind]:value)*durations[item.kind];
+   if(step)paused=true;
+ }else if(introTime<26){
+   introTime=26*clamp01(step?(introTime+value)/26:value);
+   paused=true;
+ }
+ dirty=true;
 }
 function readout(){
- const active=kind||timeline<26, f=timeline/durations[kind];
- const text=active?(kind===2?'流星雨':labels[kind]):'环绕观测';
- $('mode').textContent=!active&&!settings.orbit?'定点观测':text;
- $('readout').textContent=active?timeline.toFixed(2)+' / '+durations[kind].toFixed(2)+' s':((yaw/DEG%360+360)%360).toFixed(2)+'°';
+ const item=focusedEvent(),entering=introTime<26;
+ const active=!!item||entering;
+ const kind=item?.kind??0,elapsed=item?.age??introTime;
+ const text=entering?'入场':item?(kind===2?'流星雨':labels[kind]):settings.orbit?'环绕观测':'定点观测';
+ $('mode').textContent=text;
+ $('readout').textContent=active?elapsed.toFixed(2)+' / '+durations[kind].toFixed(2)+' s':((yaw/DEG%360+360)%360).toFixed(2)+'°';
+ $('queue').hidden=!pending.length;
+ if(pending.length)$('queue').textContent=(entering?'入场后播放':'待播放')+' · '+pending.map(q=>labels[q.type]).join('、');
  $('rail').hidden=$('skip').hidden=!active;
- $('skip').firstChild.nodeValue=kind?'结束天象':'跳过入场';
+ $('skip').firstChild.nodeValue=item?'结束天象':'跳过入场';
+ const f=elapsed/durations[kind];
  $('seek').value=f;pct($('seek'),f);
  $('glyph').setAttribute('d',paused?'M7 4l12 8-12 8z':'M8 5v14m8-14v14');
  $('play').setAttribute('aria-label',paused?'播放':'暂停');
 }
+
 $('bearing').onchange=()=>{
   if($('bearing').value==='')return;
   yaw=Number($('bearing').value)*DEG; velocity=0;dirty=true;
@@ -103,11 +171,16 @@ $('reset').onclick=()=>{Object.assign(settings,defaults);velocity=0;yaw=initialY
 $('settings').onclick=()=>togglePanel($('panel').hidden);
 $('close').onclick=closeMenus;
 $('choose').onclick=()=>toggleEvents($('events').hidden);
-document.querySelectorAll('[data-kind]').forEach(el=>el.onclick=()=>start(+el.dataset.kind));
+document.querySelectorAll('[data-kind]').forEach(el=>el.onclick=()=>preview(+el.dataset.kind));
 $('play').onclick=play;
-$('again').onclick=()=>start();
-$('skip').onclick=()=>{natural=false;finish();paused=false;closeMenus()};
-$('seek').oninput=()=>{paused=true;timeline=+$('seek').value*durations[kind];dirty=true};
+$('again').onclick=restart;
+$('skip').onclick=()=>{
+ const item=focusedEvent();
+ if(item)endEvent(item,false);
+ else if(introTime<26){introTime=26;paused=false;dirty=true}
+ closeMenus();
+};
+$('seek').oninput=()=>seekTo(+$('seek').value);
 async function fullscreen(){
  try{if(document.fullscreenElement)await document.exitFullscreen();else await document.documentElement.requestFullscreen()}
  catch{$('screen').hidden=true}
@@ -122,14 +195,14 @@ addEventListener('keydown',e=>{
  if(e.code==='Space'&&e.target.matches('button')&&e.target.matches(':focus-visible'))return;
  switch(e.code){
  case 'Space':e.preventDefault();play();break;
- case 'KeyR':start();break;
+ case 'KeyR':restart();break;
  case 'KeyS':togglePanel($('panel').hidden);break;
  case 'KeyF':fullscreen();break;
  case 'KeyH':manualHide=!manualHide;closeMenus();document.body.classList.toggle('quiet',manualHide);break;
  case 'ArrowLeft':case 'ArrowRight':
-   if(kind||timeline<26){paused=true;timeline=Math.min(durations[kind],Math.max(0,timeline+(e.code==='ArrowRight'?1:-1)/60));dirty=true}
+   seekTo((e.code==='ArrowRight'?1:-1)/60,true);
    break;
- default:if(/^[1-6]$/.test(e.key))start(+e.key);
+ default:if(/^[1-6]$/.test(e.key))preview(+e.key);
  }
 });
 function coords(e){return [(2*e.clientX-innerWidth)/innerHeight,1-2*e.clientY/innerHeight]}
@@ -148,7 +221,8 @@ function addSample(e){
  if(p.x===last.x&&p.y===last.y&&p.t===last.t)return;
  drag.total+=Math.hypot(p.x-last.x,p.y-last.y);
  drag.samples.push(p);
- if(drag.samples.length>192)drag.samples.splice(1,64);
+ // An exceptionally long hold cannot accumulate unbounded raw samples.
+ if(drag.samples.length>4096)drag.mode='spent';
 }
 function throwStar(){
  if(paused)return;
@@ -178,7 +252,7 @@ function panEnd(e){
 function panMove(e){
  const x=panX(), dx=x-drag.x;
  if(!dx)return;
- if(kind||timeline>=26){
+ if(introTime>=26){
    const dt=Math.max(.008,(e.timeStamp-drag.t)/1000);
    const shift=-dx*.98/(innerHeight*settings.zoom);
    yaw+=shift;
@@ -195,7 +269,6 @@ canvas.onpointerdown=e=>{
  canvas.setPointerCapture(e.pointerId);
  fingers.set(e.pointerId,point(e));
  if(fingers.size>1||(e.buttons&3)===3){panBegin(e);return}
- velocity=0;
  drag=e.button===0?{mode:'stroke',samples:[point(e)],total:0}:{mode:'waiting'};
 };
 canvas.onpointermove=e=>{
@@ -247,58 +320,59 @@ function update(dt){
  for(let i=0;i<3;i++)cursor[i]+=(target[i]-cursor[i])*(1-Math.exp(-dt*9));
  wave[2]+=dt;
  while(throws.length&&now-throws[0].start>(throws[0].tracks.length===1?1:10.5))throws.shift();
- if(kind||timeline<26){
-   timeline+=dt;
-   if(timeline>=durations[kind])finish();
- }else if(settings.auto){
-   wait-=dt;
-   if(wait<0){
-     start(nextSkyEvent(randomSky,settings.auto===2),0,true);
-   }
+ const entryDt=Math.min(dt,26-introTime);
+ introTime+=entryDt;
+ if(entryDt>0&&introTime>=26)dirty=true;
+ const steadyDt=dt-entryDt;
+ // A left-button stroke records input only. Only a two-button pan steers
+ // the camera. Neither event creation nor an event ending touches yaw.
+ if(steadyDt>0&&drag?.mode!=='orbit'){
+   const decay=Math.exp(-steadyDt*4.6);
+   yaw+=velocity*(1-decay)/4.6;velocity*=decay;
+   if(settings.orbit)yaw+=steadyDt*2*Math.PI/settings.orbit;
  }
- if(kind||timeline>=26){
-   if(!drag){
-     const decay=Math.exp(-dt*4.6);yaw+=velocity*(1-decay)/4.6;velocity*=decay;
-     if(settings.orbit&&(!kind||(natural&&kind!==5&&kind!==6)))yaw+=dt*2*Math.PI/settings.orbit;
-   }
- }
+ advanceEvents(dt,steadyDt);
 }
 async function init(){
  const {render,cone}=await createUniverse(canvas,()=>{dirty=true});
  skyCone=cone;
  if(query.has('angle')&&Number.isFinite(+query.get('angle')))yaw=+query.get('angle')*DEG;
- if(query.has('event'))start(Math.max(0,Math.min(6,parseInt(query.get('event'))||0)));
- if(query.has('start'))timeline=Math.min(durations[kind],Math.max(0,Number(query.get('start'))||0));
- if(query.has('frame')){timeline=Math.min(durations[kind],Math.max(0,Number(query.get('frame'))||0));paused=true}
+ const requested=Math.max(0,Math.min(6,parseInt(query.get('event'))||0));
+ const position=Math.max(0,Number(query.get('frame')??query.get('start'))||0);
+ if(requested){
+   if(query.get('intro')!=='on')introTime=26;
+   preview(requested,Math.min(durations[requested],position));
+ }else if(query.has('start')||query.has('frame')){
+   introTime=Math.min(26,position);
+ }
  function draw(){
-   const meteors=[];
+   const meteors=[], sky=[];
    function collect(list,t){
      for(const track of list){
        const spark=sampleMeteor(track,t);
        if(spark)meteors.push(spark);
      }
    }
-   // A short wake follows the live stroke. The released head starts on
-   // exactly the same projected point, with the measured hand velocity.
-   if(!paused&&drag?.mode==='stroke'&&drag.total>=6){
-     const motion=launchStroke(drag.samples,innerWidth,innerHeight);
-     if(motion){
-       const recent=performance.now()-drag.samples.at(-1).t;
-       const flux=motion.flux*(1-ease(28,160,recent))*.68;
-       if(flux>0)collect([{...motion,flux,tint:[.84,.93,1.]}],0);
-     }
+   for(const item of activeEvents){
+     if(item.kind<=2)collect(item.tracks,item.age);
+     else sky.push(item);
    }
-   if(tracks.length)collect(tracks,timeline);
    for(const burst of throws)collect(burst.tracks,now-burst.start);
-   render({...settings,yaw,time:now,kind,meteors,eruption:explosionWave(kind,timeline,eventSeed),intro:kind?26:timeline,phase:timeline/durations[kind],
-     longitude:origin[0],latitude:origin[1],pointer:[...cursor,settings.gravity],shock:wave,history:historyLog});
-   if(dirty||now>=nextReadout){readout();nextReadout=now+(kind||timeline<26?.04:.16)}dirty=false;
+   render({...settings,yaw,time:now,sky,meteors,intro:introTime,
+     pointer:[...cursor,settings.gravity],shock:wave,history:historyLog});
+   if(dirty||now>=nextReadout){readout();nextReadout=now+(focusedEvent()||introTime<26 ? .04 : .16)}
+   dirty=false;
  }
  if(query.has('check'))window.frameAt=(k,t,profile=1,hide=false,angle=346)=>{
-   yaw=angle*DEG;throws=[];start(k,t,false,seededSky(201266+k));settings.profile=profile;paused=true;manualHide=hide;
+   activeEvents.length=0;pending.length=0;throws=[];
+   yaw=angle*DEG;velocity=0;introTime=k?26:t;
+   settings.profile=profile;paused=true;manualHide=hide;
+   if(k)beginEvent(k,t,false,seededSky(201266+k));
    document.body.classList.toggle('quiet',hide);
-   document.getElementById('ui').style.transition='none';now=t;draw();
+   document.getElementById('ui').style.transition='none';now=t;dirty=true;draw();
  };
+
+
  function frame(timestamp){
    const dt=lastFrame?Math.min(.32,(timestamp-lastFrame)/1000):0;lastFrame=timestamp;
    if(!document.hidden){
@@ -309,7 +383,7 @@ async function init(){
    requestAnimationFrame(frame);
  }
  // Show direct film cues cleanly, including reflections at the bottom of the frame.
- const cleanCue=kind===0&&timeline<26&&(query.has('start')||query.has('frame'));
+ const cleanCue=!requested&&introTime<26&&(query.has('start')||query.has('frame'));
  if(cleanCue)document.body.classList.add('quiet');
  draw();$('load').hidden=true;$('ui').hidden=false;
  if(!cleanCue)wake();

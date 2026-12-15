@@ -1,11 +1,14 @@
-﻿const common = `#version 300 es
+﻿const skySlots=4;
+const common = `#version 300 es
 precision highp float;
 precision highp sampler2D;
 uniform vec2 res;
 uniform float time, intro, yaw, focal, exposure, dawn, drift;
 uniform vec4 light, core, pose, pointer, shock;
-uniform vec4 event; // kind, phase, longitude, latitude
-uniform vec4 eruption; // front radius, width, gain, seed
+const int maxEvents=${skySlots};
+uniform int nEvents;
+uniform vec4 phenomena[maxEvents]; // type, phase, longitude, latitude
+uniform vec4 fronts[maxEvents]; // wave radius, width, gain, seed
 uniform sampler2D rays;
 const float PI=3.14159265, TAU=6.28318531;
 float sat(float a){return clamp(a,0.,1.);}
@@ -56,7 +59,7 @@ vec2 tangent(vec2 lonlat,vec2 src){
 }
 // Work in source coordinates so the wave, dust, and lensed counterparts
 // all follow the same sky position as the observer turns.
-vec2 waveProfile(vec2 d){
+vec2 waveProfile(vec2 d,vec4 eruption){
  float r=length(d);
  if(eruption.z<=0.||r>.53)return vec2(0.);
  vec2 dir=d/max(1e-6,r);
@@ -398,7 +401,8 @@ void main(){
 const spaceFrag=common+`
 out vec4 outColor;
 uniform sampler2D galaxy, gas, shell, cirrus;
-uniform int profile, nMemory;
+uniform int nMemory;
+uniform vec4 variants[maxEvents]; // ejecta profile, retain remnant
 uniform vec4 memory[8];
 uniform float band;
 vec3 tint(float x){return mix(vec3(.44,.70,1.),vec3(1.,.60,.29),x);}
@@ -456,7 +460,7 @@ vec3 ejecta(vec2 d,float age,int mode){
  if(mode==3)color+=plate(shell,q*1.45+.06*vec2(sin(14.*q.y+age),cos(14.*q.x)))*vec3(.28,.55,1.);
  return color*(.20+1.39*fume)*(.32+1.43*ss(.26,.78,cloud(q*15.8+fume*2.)))*(1.-ss(1.01,1.32,k));
 }
-vec3 burstGlow(vec2 d,vec2 wave){
+vec3 burstGlow(vec2 d,vec2 wave,vec4 event,vec4 eruption){
  if(wave.x<.0001)return vec3(0);
  vec2 uv=d*36.+eruption.w;
  float dust=cloud(uv+2.6*cloud(uv*.37));
@@ -465,8 +469,12 @@ vec3 burstGlow(vec2 d,vec2 wave){
  vec3 hue=event.x==5.?echoTint:novaTint;
  return hue*(.048+.61*sq(dust))*wave.x;
 }
-vec3 transient(vec2 sky){
- vec2 d=tangent(sky,event.zw);
+vec3 remnant(vec2 d,int kind,int profile){
+ if(length(d)>=.47)return vec3(0);
+ if(kind==6)return ejecta(d,1.,profile)*.19;
+ return pointSource(d,.39,vec3(.85,.93,1.),.08)*.68;
+}
+vec3 transient(vec2 d,vec4 event,int profile){
  float f=event.y,r=length(d),a=atan(d.y,d.x);
  int kind=int(event.x);
  if(kind==3){
@@ -579,24 +587,30 @@ void main(){
    float lon=atan(ray.x,ray.z)+yaw;
    vec2 sky=vec2(lon,asin(clamp(ray.y,-1.,1.)));
    vec2 gasSky=sky;
-   if(eruption.z>0.){
+   for(int i=0;i<maxEvents;i++){
+     if(i>=nEvents)break;
+     vec4 event=phenomena[i], eruption=fronts[i];
      vec2 d=tangent(sky,event.zw);
-     vec2 wave=waveProfile(d);
-     gasSky-=d/max(.001,length(d))*.0047*wave.y;
-     c+=burstGlow(d,wave);
+     if(eruption.z>0.){
+       vec2 wave=waveProfile(d,eruption);
+       gasSky-=d/max(.001,length(d))*.0047*wave.y;
+       c+=burstGlow(d,wave,event,eruption);
+     }
+     int profile=int(variants[i].x);
+     c+=transient(d,event,profile);
+     if(variants[i].y>0. && (event.x==4.||(event.x==6.&&profile>0))){
+       float reveal=ss(event.x==4.?.73:.88,1.,event.y);
+       if(reveal>0.)c+=reveal*remnant(d,int(event.x),profile);
+     }
    }
    vec3 glow=milkyWay(gasSky,p);
    float rimResponse=1.+.08*entranceOptics.y*exp(-abs(r-radius)*res.y/8.);
    c+=glow*light.y*rimResponse;
    if(r<radius+.49&&r>radius-.016)c+=horizon(p,radius);
-   if(event.x>2.)c+=transient(sky);
    for(int i=0;i<8;i++){
      if(i>=nMemory)break;
      vec2 d=tangent(sky,memory[i].xy);
-     if(length(d)<.47){
-       if(memory[i].z==6.)c+=ejecta(d,1.,int(memory[i].w))*.19;
-       else c+=pointSource(d,.39,vec3(.85,.93,1.),.08)*.68;
-     }
+     c+=remnant(d,int(memory[i].z),int(memory[i].w));
    }
    c*=capture;
  }
@@ -676,9 +690,11 @@ void main(){
    float beta;
    vec2 coord=source.xy;
    float shimmer=1.;
-   if(eruption.z>0.){
-     vec2 d=tangent(coord,event.zw);
-     vec2 wave=waveProfile(d);
+   for(int i=0;i<maxEvents;i++){
+     if(i>=nEvents)break;
+     if(fronts[i].z<=0.)continue;
+     vec2 d=tangent(source.xy,phenomena[i].zw);
+     vec2 wave=waveProfile(d,fronts[i]);
      coord+=d/max(length(d),.001)*.0056*wave.y;
      shimmer+=.67*wave.x;
    }
