@@ -4,6 +4,8 @@ precision highp sampler2D;
 uniform vec2 res;
 uniform float time, intro, yaw, focal, exposure, dawn, drift;
 uniform vec4 light, core, pose, pointer, shock;
+uniform vec4 event; // kind, phase, longitude, latitude
+uniform vec4 eruption; // front radius, width, gain, seed
 uniform sampler2D rays;
 const float PI=3.14159265, TAU=6.28318531;
 float sat(float a){return clamp(a,0.,1.);}
@@ -48,6 +50,24 @@ float hash(vec2 p){
 float noise(vec2 p){
  vec2 f=fract(p),i=floor(p);f=f*f*(3.-2.*f);
  return mix(mix(hash(i),hash(i+vec2(1,0)),f.x),mix(hash(i+vec2(0,1)),hash(i+1.),f.x),f.y);
+}
+vec2 tangent(vec2 lonlat,vec2 src){
+ return vec2(atan(sin(lonlat.x-src.x),cos(lonlat.x-src.x))*cos(src.y),lonlat.y-src.y);
+}
+// Work in source coordinates so the wave, dust, and lensed counterparts
+// all follow the same sky position as the observer turns.
+vec2 waveProfile(vec2 d){
+ float r=length(d);
+ if(eruption.z<=0.||r>.53)return vec2(0.);
+ vec2 dir=d/max(1e-6,r);
+ float corrugation=noise(dir*4.3+eruption.w)-.5;
+ float radius=eruption.x*(1.+.056*corrugation);
+ float w=eruption.y*(.82+.38*noise(dir*6.8));
+ float u=(r-radius)/w;
+ float v=(r-.77*radius)/(w*1.52);
+ float mainBand=bell(u*.75),behind=bell(v);
+ float compression=(u*bell(u*.39)+.57*v*bell(v*.49))*eruption.z;
+ return vec2((mainBand+.31*behind)*eruption.z,compression);
 }
 float critical(){
  float u=light.x*.04;
@@ -378,7 +398,6 @@ void main(){
 const spaceFrag=common+`
 out vec4 outColor;
 uniform sampler2D galaxy, gas, shell, cirrus;
-uniform vec4 event; // kind, phase, longitude, latitude
 uniform int profile, nMemory;
 uniform vec4 memory[8];
 uniform float band;
@@ -437,8 +456,14 @@ vec3 ejecta(vec2 d,float age,int mode){
  if(mode==3)color+=plate(shell,q*1.45+.06*vec2(sin(14.*q.y+age),cos(14.*q.x)))*vec3(.28,.55,1.);
  return color*(.20+1.39*fume)*(.32+1.43*ss(.26,.78,cloud(q*15.8+fume*2.)))*(1.-ss(1.01,1.32,k));
 }
-vec2 tangent(vec2 lonlat,vec2 src){
- return vec2(atan(sin(lonlat.x-src.x),cos(lonlat.x-src.x))*cos(src.y),lonlat.y-src.y);
+vec3 burstGlow(vec2 d,vec2 wave){
+ if(wave.x<.0001)return vec3(0);
+ vec2 uv=d*36.+eruption.w;
+ float dust=cloud(uv+2.6*cloud(uv*.37));
+ vec3 echoTint=mix(vec3(.16,.49,.86),vec3(.83,.95,1.),dust);
+ vec3 novaTint=mix(vec3(.34,.63,1.),vec3(1.,.59,.24),ss(.12,.40,eruption.x)+.15*dust);
+ vec3 hue=event.x==5.?echoTint:novaTint;
+ return hue*(.048+.61*sq(dust))*wave.x;
 }
 vec3 transient(vec2 sky){
  vec2 d=tangent(sky,event.zw);
@@ -553,7 +578,14 @@ void main(){
    vec3 ray=vec3(normalize(pos+1e-12)*sin(angle),cos(angle));
    float lon=atan(ray.x,ray.z)+yaw;
    vec2 sky=vec2(lon,asin(clamp(ray.y,-1.,1.)));
-   vec3 glow=milkyWay(sky,p);
+   vec2 gasSky=sky;
+   if(eruption.z>0.){
+     vec2 d=tangent(sky,event.zw);
+     vec2 wave=waveProfile(d);
+     gasSky-=d/max(.001,length(d))*.0047*wave.y;
+     c+=burstGlow(d,wave);
+   }
+   vec3 glow=milkyWay(gasSky,p);
    float rimResponse=1.+.08*entranceOptics.y*exp(-abs(r-radius)*res.y/8.);
    c+=glow*light.y*rimResponse;
    if(r<radius+.49&&r>radius-.016)c+=horizon(p,radius);
@@ -642,15 +674,23 @@ void main(){
  }else{
 
    float beta;
-   float az=source.x-yaw;
-   vec3 ray=vec3(sin(az)*cos(source.y),sin(source.y),cos(az)*cos(source.y));
+   vec2 coord=source.xy;
+   float shimmer=1.;
+   if(eruption.z>0.){
+     vec2 d=tangent(coord,event.zw);
+     vec2 wave=waveProfile(d);
+     coord+=d/max(length(d),.001)*.0056*wave.y;
+     shimmer+=.67*wave.x;
+   }
+   float az=coord.x-yaw;
+   vec3 ray=vec3(sin(az)*cos(coord.y),sin(coord.y),cos(az)*cos(coord.y));
    beta=acos(clamp(ray.z,-1.,1.));
    if(pass==0&&beta>1.4)return;
    float signSide=pass==0?1.:-1.;
    float image=path((signSide*beta+PI)/4.72).g;
    float angle=mix(beta,image,ss(.0,.03,light.x));
    pos=signSide*normalize(ray.xy+1e-9)*tan(angle)/focal;
-   amp=light.z;
+   amp=light.z*shimmer;
    if(pass==1)amp*=.46*exp(-beta*1.18)*ss(.24,.94,light.x);
    gain=pow(1.78,5.7-mag);
    gain=mix(gain,min(gain,2.7),.8);
@@ -695,29 +735,36 @@ void main(){
 const meteorVert=common+`
 uniform vec4 line;
 uniform vec4 hue;
-out vec2 local;
+out vec3 local;
 out vec4 pigment;
 void main(){
- float u=float((gl_VertexID==1||gl_VertexID==2||gl_VertexID==4));
+ float u=float(gl_VertexID==1||gl_VertexID==2||gl_VertexID==4);
  float v=float(gl_VertexID==2||gl_VertexID==4||gl_VertexID==5)*2.-1.;
- vec2 tail=line.zw;
- vec2 side=normalize(vec2(-tail.y,tail.x));
- float halfWidth=max(10./res.y,.009);
- vec2 p=line.xy+mix(-halfWidth,length(tail),u)*normalize(tail)+halfWidth*side*v;
- local=vec2(mix(-halfWidth,length(tail),u)/length(tail),v);
+ float len=length(line.zw);
+ vec2 axis=line.zw/max(len,1e-6),side=vec2(-axis.y,axis.x);
+ float width=max(17./res.y,.016);
+ float along=mix(-width,len,u);
+ vec2 p=line.xy+along*axis+width*side*v;
+ local=vec3(along/width,v,len/width);
  pigment=hue;
  gl_Position=vec4(p.x*res.y/res.x,p.y,0.,1.);
 }`;
 const meteorFrag=`#version 300 es
 precision highp float;
-in vec2 local;
+in vec3 local;
 in vec4 pigment;
 out vec4 col;
 void main(){
- float u=local.x,v=local.y;
- float w=.105+.071*max(0.,u);
- float body=exp(-v*v/(w*w))+.165*exp(-v*v*5.);
- float head=exp(-abs(u)*123.-v*v*27.);
- float fall=pow(max(0.,1.-abs(u)),2.35)*smoothstep(-.013,0.,u);
- col=vec4(pigment.w*(pigment.rgb*body*fall+vec3(1.,.96,.85)*head),1.);
+ float u=clamp(local.x/max(.001,local.z),0.,1.);
+ float y=local.y;
+ float width=mix(.112,.041,u);
+ float wake=exp2(-4.6*u)*(1.-smoothstep(.61,1.,u))*smoothstep(-.12,.005,local.x);
+ float spine=exp2(-1.44*y*y/(width*width));
+ float sheath=exp2(-y*y*18.);
+ float head=exp2(-18.*local.x*local.x-54.*y*y);
+ float halo=exp2(-4.6*dot(local.xy,local.xy));
+ vec3 cooling=mix(pigment.rgb,vec3(1.,.58,.27),smoothstep(.18,.89,u)*.68);
+ vec3 star=mix(vec3(1.,.98,.93),pigment.rgb,.24);
+ vec3 color=star*(head*1.75+.18*halo)+wake*cooling*(spine+.18*sheath);
+ col=vec4(color*pigment.w,1.);
 }`;

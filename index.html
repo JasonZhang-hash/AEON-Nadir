@@ -7,10 +7,10 @@
 <title>AEON · 天底</title>
 <link rel="icon" href="data:,">
 <link rel="preload" href="assets/first.bin" as="fetch" crossorigin>
-<link rel="stylesheet" href="design.css">
+<link rel="stylesheet" href="design.css?v=4">
 </head>
 <body>
-<canvas id="sky" aria-label="实时银河与黑洞引力透镜。拖动可环绕，点击可扰动星点。"></canvas>
+<canvas id="sky" aria-label="实时银河与黑洞引力透镜。左键拖动释放流星，左右键同时按住横拖环绕，点击扰动星点。"></canvas>
 <div id="load" role="status"><i class="mark"></i><span>AEON</span></div>
 <div id="ui" hidden>
 <header>
@@ -28,13 +28,14 @@
  <label>渲染精度<select id="quality"><option value="1">原生</option><option value="0.8">均衡</option><option value="0.6">节能</option></select></label>
  <label>自动天象<select id="auto"><option value="0">关闭</option><option value="1">稀疏展演</option><option value="2">密集展演</option></select></label>
  <label>超新星<select id="profile"><option value="0">远观光变</option><option value="1" selected>不对称抛射</option><option value="2">撞击周围气体</option><option value="3">流体抛射</option></select></label>
- <p>拖动星空环绕，滚轮调整视野。点击震开星点，空格暂停，H 隐藏界面。</p>
+ <p>左键拖动后松手释放流星，甩得越快，流星越快。按住鼠标左右键横拖环绕，滚轮缩放。触屏单指划出流星，双指横拖环绕。</p>
+ <p>每颗流星有 2% 的概率带出流星雨。点击震开星点，空格暂停，H 隐藏界面。</p>
  <div class="meta"><button id="reset">恢复默认视角</button><a href="credits.txt" target="_blank" rel="noopener">星图来源 ↗</a></div>
 </section>
 <footer>
  <div id="events" hidden>
  <button data-kind="1"><svg><path d="M21 3 8 16m12-8-8 8M15 5 7 13"/><circle cx="6" cy="18" r="2"/></svg>流星</button>
- <button data-kind="2"><svg><path d="M14 4 3 15m6-1 10-10m2 4L8 21m13-8-5 5"/><circle cx="6" cy="17" r="1.4"/></svg>流星雨</button>
+ <button data-kind="2" aria-label="预览流星雨" title="直接预览一场流星雨"><svg><path d="M14 4 3 15m6-1 10-10m2 4L8 21m13-8-5 5"/><circle cx="6" cy="17" r="1.4"/></svg>预览流星雨</button>
  <button data-kind="3"><svg><path d="M2 10q3-6 9-2t11-1M2 15q4-6 10-2t10-1M5 18q3-3 7-1"/><circle cx="16" cy="18.5" r=".7"/></svg>尘埃漫游</button>
  <button data-kind="4"><svg><path d="M12 2Q12 12 22 12 12 12 12 22 12 12 2 12 12 12 12 2Z"/><path d="M18 4v4m-2-2h4"/></svg>恒星初生</button>
  <button data-kind="5"><svg><ellipse cx="12" cy="12" rx="10" ry="6" transform="rotate(-32 12 12)"/><ellipse cx="12" cy="12" rx="5.7" ry="3.5" transform="rotate(-32 12 12)"/><circle cx="12" cy="12" r=".7"/></svg>光回声</button>
@@ -54,9 +55,10 @@
  </div>
 </footer>
 </div>
-<script src="optics.js?v=3"></script>
-<script src="shaders.js?v=3"></script>
-<script src="renderer.js?v=3"></script>
-<script src="main.js?v=3"></script>
+<script src="optics.js?v=4"></script>
+<script src="shaders.js?v=4"></script>
+<script src="events.js?v=4"></script>
+<script src="renderer.js?v=4"></script>
+<script src="main.js?v=4"></script>
 </body>
 </html>

@@ -48,26 +48,40 @@ function travel(a,b,t){
   const u=clamp01((t-a)/(b-a));
   return (b-a)*u*u*u*(1-.5*u)+Math.max(0,t-b);
 }
+// Integrate the lift speed, preserving the original approach distance.
 function crane(t){
   const speed=1.18/(travel(.06,.45,8.27)-travel(2.7,8.27,8.27));
   t=Math.min(t,10.27);
-  return speed*(travel(.06,.45,t)+.78*travel(2.7,4.7,t)-1.78*travel(4.7,10.27,t));
+  const rise=travel(0,1.42,t)+.78*travel(2.05,4.9,t)-1.78*travel(4.9,10.27,t);
+  const original=1.78*(4.7+10.27)/2-.78*3.7-.255;
+  const distance=1.78*(4.9+10.27)/2-.78*3.475-.71;
+  return speed*rise*original/distance;
 }
 const aperture62=Math.tan(31*Math.PI/180);
+// Fifth degree Hermite interpolation. Pitch, velocity and acceleration
+// match on either side of the moment the beacon enters the lens.
 function pitchAt(t){
   const crossing=1-2*Math.atan(aperture62*1.12)/Math.PI;
-  const early=t<7.38, a=early?4.7:7.38, b=early?7.38:10.27;
-  const h=b-a, u=clamp01((t-a)/h);
-  // Deployed AEON uses two cubic Hermite segments with a shared crossing speed.
-  const v=u*u*(3-2*u);
-  const angle=early ? crossing*v+.245*h*u*u*(u-1)
-                    : crossing+(1-crossing)*v+.245*h*u*(1-u)*(1-u);
+  const early=t<7.38, a=early?4.18:7.38,b=early?7.38:10.27;
+  const h=b-a,u=clamp01((t-a)/h),v=1-u;
+  const start=early?0:crossing, delta=early?crossing:1-crossing;
+  const speed=.245*h, accel=-.108*h*h;
+  const m0=early?0:speed, m1=early?speed:0;
+  const a0=(early?0:accel)-6*delta+4*m0+2*m1;
+  const a1=(early?accel:0)+6*delta-2*m0-4*m1;
+  const angle=start+delta*u*u*(3-2*u)+u*v*(m0*v-m1*u)+.5*u*u*v*v*(v*a0+u*a1);
   return (angle-1)*Math.PI*.5;
+}
+function approach(t){
+  // Begin a gentle push before the tilt settles instead of stopping twice.
+  const a=9.76, b=12.85, c=15.55;
+  if(t>=c)return 1;
+  return (travel(a,b,t)-travel(b,c,t))*2/(c-a);
 }
 function entryTime(slope){
   if(slope===aperture62)return 7.38;
   const target=-Math.atan(1.12*slope);
-  let a=4.7,b=10.27;
+  let a=4.18,b=10.27;
   for(let i=0;i<42;i++){
     const t=(a+b)*.5;
     if(pitchAt(t)<target)a=t;else b=t;
@@ -75,9 +89,9 @@ function entryTime(slope){
   return (a+b)*.5;
 }
 function cameraAt(t,base){
-  const pitch=pitchAt(t),push=ease(10.37,15.55,t),pull=soft(20.4,25.85,t);
+  const pitch=pitchAt(t),push=approach(t),pull=soft(20.4,25.85,t);
   const depth=crane(t)+(18.46-crane(10.27))*push-5.6*pull;
-  const zoom=1+.32*ease(13.9,17.6,t)*(1-pull);
+  const zoom=1+.32*soft(13.72,17.6,t)*(1-pull);
   return [depth,Math.sin(pitch),Math.cos(pitch),base*(1+.12*(1-push)-.092*Math.sin(push*Math.PI))/zoom];
 }
 function optics(t,rate=0,framing=1){
@@ -85,7 +99,7 @@ function optics(t,rate=0,framing=1){
   const base=aperture62*framing;
   const pose=cameraAt(t,base), lensSlope=pose[3];
   const entry=entryTime(base),dt=t-entry;
-  const focus=s(16.8,19.1)**2, cutoff=f(19.1,19.55), push=s(10.37,15.55);
+  const focus=s(16.8,19.1)**2, cutoff=f(19.1,19.55), push=approach(t);
   const exposure=s(-.80,-.16,dt);
   const shine=exposure*(1-s(10.37,16.9));
   const scatter=s(-.12,.015,dt)*(.31*(1-s(.02,.36,dt))+.69*2**(-Math.max(0,dt-.05)/2.08));

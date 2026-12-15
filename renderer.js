@@ -161,11 +161,6 @@ async function createUniverse(canvas,refresh){
      });
    }));
  }
- const shower=Array.from({length:31},(_,i)=>({
-   start:i===0?.22:i===1?1.25:i===2?8.87:2.55+(rnd()+rnd()+rnd())*1.68,
-   dur:.37+.72*rnd(),x:2*rnd()-1,y:rnd()*1.8-.87,vel:1.1+1.4*rnd(),
-   bright:.5+.83*rnd(),tone:rnd()
- }));
  let width=1,height=1;
  function use(p,values){
    const loc=bindings.get(p);
@@ -226,23 +221,15 @@ async function createUniverse(canvas,refresh){
      gl.uniform1i(loc.pass,1);gl.drawArrays(gl.POINTS,0,count);
    }
    gl.bindVertexArray(null);
-   if(s.kind===1||s.kind===2){
+   if(s.meteors.length){
      const loc=use(trails,current);
-     function streak(x,y,dx,dy,age,life,brightness,warm){
-        let u=age/life;
-        if(u<0||u>1)return;
-        const size=Math.min(.26,u*.76,(1.-u)*.65);
-        gl.uniform4f(loc.line,x*aspect+(u-.5)*dx,y+(u-.5)*dy,-dx*size,-dy*size);
-        const amp=Math.min(1,Math.sin(Math.PI*u)*1.68)*brightness;
-        gl.uniform4f(loc.hue,warm?1.3:.64,warm?.94:.89,warm?.61:1.27,amp*s.exposure);
-        gl.drawArrays(gl.TRIANGLES,0,6);
-     }
-     if(s.kind===1)streak(.38,.46,-Math.min(aspect*1.4,1.28),-.54,s.phase*2.7-.16,1.16,1.51,false);
-     else for(const m of shower){
-       const a=Math.atan2(m.y-1.22,m.x*aspect-1.);
-       streak(m.x,m.y,Math.cos(a)*m.vel*.78,Math.sin(a)*m.vel*.78,s.phase*10.5-m.start,m.dur,m.bright,m.tone<.58);
+     for(const meteor of s.meteors){
+       gl.uniform4fv(loc.line,meteor.line);
+       const [r,g,b,flux]=meteor.hue;
+       gl.uniform4f(loc.hue,r,g,b,flux*s.exposure);
+       gl.drawArrays(gl.TRIANGLES,0,6);
      }
    }
  }
- return render;
+ return {render,cone:{map,W,H}};
 }
