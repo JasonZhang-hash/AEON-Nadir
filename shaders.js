@@ -1,10 +1,10 @@
-﻿const skySlots=4;
+const skySlots=4;
 const common = `#version 300 es
 precision highp float;
 precision highp sampler2D;
 uniform vec2 res;
 uniform float time, intro, yaw, focal, exposure, dawn, drift;
-uniform vec4 light, core, pose, pointer, shock;
+uniform vec4 light, core, pose, pointer, shock, grip;
 const int maxEvents=${skySlots};
 uniform int nEvents;
 uniform vec4 phenomena[maxEvents]; // type, phase, longitude, latitude
@@ -82,6 +82,17 @@ vec2 path(float x){
  vec2 k=p-vec2(a);
  return mix(mix(texelFetch(rays,a,0).rg,texelFetch(rays,a+ivec2(1,0),0).rg,k.x),
             mix(texelFetch(rays,a+ivec2(0,1),0).rg,texelFetch(rays,a+ivec2(1,1),0).rg,k.x),k.y);
+}
+vec2 attraction(vec2 p,float seed){
+ if(grip.z==0.)return vec2(0);
+ vec2 d=grip.xy-p;
+ float q=dot(d,d);
+ if(q>.44)return vec2(0);
+ float r=sqrt(q), phase=grip.w*4.1-17.*r;
+ float pulse=sin(phase+seed*2.4);
+ float amount=grip.z*exp(-8.2*q);
+ vec2 curl=vec2(-d.y,d.x);
+ return amount*(d*(1.36+.25*seed+.14*pulse)+curl*(.29+.17*cos(.76*phase+seed*3.)));
 }
 vec2 force(vec2 p){
  vec2 d=pointer.xy-p, e=p-shock.xy;
@@ -469,11 +480,122 @@ vec3 burstGlow(vec2 d,vec2 wave,vec4 event,vec4 eruption){
  vec3 hue=event.x==5.?echoTint:novaTint;
  return hue*(.048+.61*sq(dust))*wave.x;
 }
+// The spin axis is fixed on the celestial sphere with slight precession.
+vec3 pulsar(vec2 d,float f,float seed,bool resting){
+ float r=length(d);
+ if(r>.34)return vec3(0);
+ float t=f*24., beat=TAU*(t*.91)+seed;
+ float awake=ss(.02,.23,f)*(1.-ss(.71,1.,f));
+ float ignite=ss(.0,.09,f);
+ float pulse=pow(.5+.5*cos(beat),5.);
+ vec3 ice=vec3(.38,.72,1.36);
+ vec3 quiet=pointSource(d,.39,ice,.19)*(.61+.38*pow(.5+.5*cos(time*4.9),4.));
+ if(resting)return quiet;
+ float axis=.71+.31*sin(seed*4.)+.10*sin(t*.59)+.048*sin(beat);
+ vec2 p=turn(-axis)*d;
+ float z=abs(p.x), extent=.225*(1.+.16*sign(p.x)*sin(seed*3.));
+ float radius=z/extent;
+ float pulseTrain=.5+.5*cos(beat-20.*z);
+ float edge=1.-ss(.55,1.,radius);
+ float thin=.00065+z*.009;
+ float jet=bell(p.y/thin)+.23*bell(p.y/(thin*3.8))+.066*bell(p.y/(thin*9.));
+ float knot=ss(.39,.95,noise(vec2(z*62.-t*.94,p.y*122.+seed)));
+ float beams=jet*edge*exp(-5.1*z)*(.49+.54*pulseTrain+.22*knot);
+ vec2 belt=p*vec2(2.7,1.);
+ float ring=length(belt);
+ float filaments=cloud(belt*62.+seed);
+ float disk=bell((ring-.046-.003*sin(t*2.))/.009)*(.022+.094*filaments);
+ disk+=bell((ring-.073)/.012)*.023;
+ vec3 glow=pointSource(d,.65+.36*pulse,vec3(.52,.79,1.16),.60)*(.7+1.15*pulse);
+ glow+=ice*(beams*(.84+.96*pulse)+disk);
+ return quiet*ignite+glow*awake;
+}
 vec3 remnant(vec2 d,int kind,int profile){
  if(length(d)>=.47)return vec3(0);
- if(kind==6)return ejecta(d,1.,profile)*.19;
+ if(kind==6||kind==8){
+   vec3 shellLight=profile>0?ejecta(d,1.,profile)*.19:vec3(0);
+   if(kind==8)shellLight+=pulsar(d,0.,0.,true);
+   return shellLight;
+ }
  return pointSource(d,.39,vec3(.85,.93,1.),.08)*.68;
 }
+// Ion filaments, a curved expanding dust fan and slower grains in the orbit.
+vec3 comet(vec2 p,vec4 event,vec4 basis,float duration,float seed){
+ float t=event.y, travel=sat(t/duration);
+ vec2 dir=basis.xy,normal=vec2(-dir.y,dir.x);
+ vec2 delta=p-event.zw;
+ float scale=basis.w,halfTrack=basis.z/scale;
+ float s=dot(delta,dir)/scale,y=dot(delta,normal)/scale;
+ float head=halfTrack*(2.*travel-1.);
+ float x=head-s;
+ if(abs(y)>.58||x<-.23||s<-halfTrack-1.65)return vec3(0);
+ float life=ss(0.,4.8,t)*(1.-ss(duration-12.,duration,t));
+ float after=ss(-halfTrack,-halfTrack*.62,s)*(1.-ss(.72*halfTrack,halfTrack,s));
+ after*=ss(.012,.28,x)*(1.-ss(82.,106.,t));
+ float spread=.010+.012*ss(0.,65.,t);
+ float grains=0.;
+ if(abs(y)<.14&&after>0.){
+   vec2 lattice=vec2(s+.00072*t,y)*vec2(105.,176.);
+   vec2 cell=floor(lattice);
+   vec2 offset=vec2(hash(cell+13.),hash(cell+3.))*.66+.17;
+   float grain=bell(length(fract(lattice)-offset)*5.4)*ss(.72,.98,hash(cell+seed));
+   float streak=noise(vec2(s*6.6,y*128.+seed));
+   grains=(.017+.064*streak+.75*grain)*bell((y+.006*sin(5.*s+seed))/(spread*1.45));
+   grains+=.023*bell(y/(spread*2.7))*streak;
+ }
+ vec3 color=vec3(1.32,.96,.61)*after*grains;
+ if(life<=0.||x>1.5)return color;
+ float a=max(x,0.);
+ float side=sign(dir.x);
+ float taper=ss(-.011,.022,x);
+ float ionY=y*side-.057*a+.008*a*sin(a*10.-t*.34+seed);
+ float w=.0037+.023*a;
+ float v=ionY/w;
+ float ion=bell(v*.51)*.135+bell(v*2.)*.33;
+ for(int k=0;k<4;k++){
+   float j=float(k), offset=(j-1.5)*.63+.31*sin(6.*a+j*2.+seed-t*.37);
+   float fil=noise(vec2(a*9.-t*.46,j+seed));
+   ion+=bell((v-offset)*5.8)*(.13+.38*fil);
+ }
+ ion*=1.28*exp(-2.16*a)*(1.-ss(.95,1.46,a));
+ float u=y*side+.094*a+.295*a*a;
+ float wide=.009+.092*a+.053*a*a;
+ float layers=cloud(vec2(a*6.3-t*.102,u/((wide+.002)*.37)+seed));
+ float dust=bell(u/wide)*(.17+.65*layers*layers);
+ dust+=.16*bell((u+.68*wide)/(.22*wide))*(.18+layers);
+ dust*=1.74*exp(-1.99*a)*(1.-ss(.56,1.08,a));
+ vec3 rays=vec3(.25,.61,1.37)*ion+vec3(1.1,.66,.30)*dust;
+ vec2 core=vec2(x,y);
+ float r=length(core);
+ vec3 coma=vec3(.32,.88,1.)*(.36*exp(-r*27.)+.58*bell(r/.017));
+ coma+=vec3(.90,.99,1.)*(2.9*bell(r/.005)+.62*exp(-r*128.));
+ coma+=vec3(.68,.82,1.)*.14*exp(-abs(delta.y-dir.y*head*scale)*600.-r*24.);
+ return color+(rays*taper+coma)*life;
+}
+// Local dust shares the spring centre with the displaced star catalogue.
+vec3 infallDust(vec2 p){
+ if(grip.z<=.001)return vec3(0);
+ vec2 d=p-grip.xy;
+ float r=length(d);
+ if(r>.36)return vec3(0);
+ float t=grip.w;
+ float az=atan(d.y,d.x)/TAU;
+ vec3 motes=vec3(0);
+ for(int k=0;k<2;k++){
+   float j=float(k), count=46.+j*21.;
+   float lane=fract(az+.46*r+.017*sin(t*1.8+j))*count;
+   float id=floor(lane);
+   float salt=hash(vec2(id,j));
+   float yr=fract(salt-t*(.24+.17*salt));
+   float radial=.008+.32*pow(yr,1.4);
+   float width=.0021+.0011*salt;
+   float side=(fract(lane)-.19-.62*hash(vec2(id,8.+j)))*r*TAU/count;
+   float dust=bell(side/width)*bell((r-radial)/(width*2.2));
+   motes+=mix(vec3(.43,.65,1.),vec3(1.,.77,.46),salt)*dust*ss(.0,.24,yr)*(1.-ss(.52,1.,yr));
+ }
+ return grip.z*(motes*1.32+vec3(.28,.48,.78)*(.14*exp(-r*23.)+.34*bell(r/.009)));
+}
+
 vec3 transient(vec2 d,vec4 event,int profile){
  float f=event.y,r=length(d),a=atan(d.y,d.x);
  int kind=int(event.x);
@@ -579,7 +701,7 @@ void main(){
  float capture=ss(radius-1./res.y,radius+1./res.y,r);
  vec3 c=vec3(.005,.01,.021)*light.y;
  if(intro>17.5){
-   vec2 pos=p-force(p)*.32;
+   vec2 pos=p-force(p)*.32-attraction(p,.5)*.57;
    float theta=atan(length(pos)*focal);
    float exitAngle=path((log(max(theta-cone,.00000085))+14.)/14.47).x;
    float angle=mix(theta,exitAngle,ss(.0,.03,light.x));
@@ -587,10 +709,19 @@ void main(){
    float lon=atan(ray.x,ray.z)+yaw;
    vec2 sky=vec2(lon,asin(clamp(ray.y,-1.,1.)));
    vec2 gasSky=sky;
+   vec3 foreground=vec3(0);
    for(int i=0;i<maxEvents;i++){
      if(i>=nEvents)break;
      vec4 event=phenomena[i], eruption=fronts[i];
+     if(event.x==7.){
+       foreground+=comet(p,event,variants[i],eruption.x,eruption.w);
+       continue;
+     }
      vec2 d=tangent(sky,event.zw);
+     if(event.x==8.){
+       c+=pulsar(d,event.y,variants[i].z,false);
+       continue;
+     }
      if(eruption.z>0.){
        vec2 wave=waveProfile(d,eruption);
        gasSky-=d/max(.001,length(d))*.0047*wave.y;
@@ -612,7 +743,7 @@ void main(){
      vec2 d=tangent(sky,memory[i].xy);
      c+=remnant(d,int(memory[i].z),int(memory[i].w));
    }
-   c*=capture;
+   c=c*capture+foreground+infallDust(p);
  }
  c*=exposure;
  c=c/(.91+.50*c);
@@ -713,7 +844,7 @@ void main(){
    if(mag>6.6)gain*=.065;
    gain*=.57+.43*ss(.17,.45,length(pos));
    gain*=1.+.06*sin(seed*712.+time*(1.+seed*1.65));
-   pos+=force(pos)*(1.16+.47*seed);
+   pos+=force(pos)*(1.16+.47*seed)+attraction(pos,seed);
    if(length(pos)<tan(critical())/focal)return;
  }
  if(amp<.001||abs(pos.y)>1.09||abs(pos.x)>res.x/res.y+.07)return;

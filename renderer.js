@@ -1,4 +1,4 @@
-﻿// Compact first pass for network playback. The standalone file uses the
+// Compact first pass for network playback. The standalone file uses the
 // unmodified source data directly. Both routes produce identical buffer layouts.
 async function firstPass(){
  const response=await fetch('assets/first.bin');
@@ -193,9 +193,17 @@ async function createUniverse(canvas,refresh){
    const span=4.16/Math.sqrt(dist*dist-4.16**2);
    for(let i=0;i<s.sky.length;i++){
      const e=s.sky[i], k=4*i;
+     if(e.flight){
+       const f=e.flight;
+       const pan=Math.atan2(Math.sin(s.yaw-f.bearing),Math.cos(s.yaw-f.bearing));
+       phenomena.set([7,e.age,-pan/state.focal,f.y],k);
+       fronts.set([cometPass,0,0,e.seed],k);
+       variants.set([f.dx,f.dy,f.half,f.scale],k);
+       continue;
+     }
      phenomena.set([e.kind,e.age/durations[e.kind],...e.origin],k);
      fronts.set(explosionWave(e.kind,e.age,e.seed),k);
-     variants.set([e.profile,e.natural?1:0,0,0],k);
+     variants.set([e.profile,e.natural||e.kind===6?1:0,e.seed,0],k);
    }
    const current={...s,...state,span,yaw:s.yaw+state.orbit,
      nMemory:s.history.length,memory:s.history.flat(),

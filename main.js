@@ -1,11 +1,11 @@
-﻿'use strict';
+'use strict';
 const $=id=>document.getElementById(id);
 const canvas=$('sky'), query=new URLSearchParams(location.search);
 const reduce=matchMedia('(prefers-reduced-motion:reduce)').matches;
-const DEG=Math.PI/180, initialYaw=346*DEG, durations=[26,2.7,10.5,16,18,21,30];
+const DEG=Math.PI/180, initialYaw=346*DEG, durations=[26,2.7,10.5,16,18,21,30,showerAt+10.5,24];
 const labels=['入场',...Array.from(document.querySelectorAll('[data-kind]'),el=>el.textContent.trim())];
 const randomSky=query.has('seed')?seededSky(Number(query.get('seed'))):Math.random;
-const activeEvents=[],pending=[];
+const activeEvents=[],pending=[],followUps=[];
 let skyCone,throws=[],nextQueued=0;
 const defaults={orbit:reduce?0:1200,auto:0,profile:1,quality:1,exposure:1,band:1,dawn:1,zoom:1,gravity:.56};
 const settings={...defaults};
@@ -50,7 +50,12 @@ for(const key in defaults)$(key).oninput=()=>{
  }
  sync();save();
 };
+function recentSource(){
+ const live=activeEvents.findLast(e=>e.kind===6||e.kind===8||e.record);
+ return live?.origin??followUps.at(-1)?.origin??historyLog.findLast(m=>m[2]===6||m[2]===8);
+}
 function togglePanel(show){
+ if(show)$('sourceView').disabled=!recentSource();
  $('panel').hidden=!show;
  $('settings').setAttribute('aria-expanded',show);
  if(show)toggleEvents(false);
@@ -75,7 +80,7 @@ function focusedEvent(){
 function skyFull(){
  return activeEvents.filter(e=>e.kind>=3).length>=skySlots;
 }
-function beginEvent(type,age=0,natural=false,random=randomSky){
+function beginEvent(type,age=0,natural=false,random=randomSky,demo=false,parent=null){
  const aspect=innerWidth/innerHeight;
  const tracks=type<3?meteorTrain(makeLeader(aspect,random),aspect,random,type===2):[];
  const kind=tracks.length>1?2:type;
@@ -83,48 +88,83 @@ function beginEvent(type,age=0,natural=false,random=randomSky){
  // travel up to the initial flash, especially on the two-minute orbit.
  const delay=kind===6?2.1:kind===5 ? .65 : 0;
  const ahead=settings.orbit?delay*2*Math.PI/settings.orbit:0;
- const origin=eventSource(kind,yaw+ahead,settings.zoom,aspect,random,skyCone);
- const seed=(kind===5||kind===6)?random()*6.283185:0;
- const item={kind,age,tracks,origin,seed,natural,profile:settings.profile};
+ const origin=parent?.origin??eventSource(kind,yaw+ahead,settings.zoom,aspect,random,skyCone);
+ // On a 20-minute orbit put long-lived novae ahead of the observer.
+ // A two-minute orbit returns to its starting field after one revolution.
+ if(kind===6&&!demo&&settings.orbit===1200){
+   origin[0]=yaw+ahead+Math.abs(origin[0]-yaw-ahead);
+ }
+ const seed=parent?.seed??(kind>=5?random()*6.283185:0);
+ const item={kind,age,tracks,origin,seed,natural,demo,profile:parent?.profile??settings.profile,record:parent?.record};
+ if(kind===7){
+   item.flight=cometFlight(aspect,random);
+   item.flight.bearing=yaw;
+   item.tracks=item.flight.tracks;
+ }
  activeEvents.push(item);
  dirty=true;
  return item;
 }
-function preview(type,age=0){
+function preview(type,age=0,demo=false){
  closeMenus();wake();
  if(type>=3&&(introTime<26||skyFull()||pending.length)){
    // During the entrance the distant sky is still dark. Accept requests
    // now and expose them after the reveal, without seeking the camera.
-   if(!pending.some(q=>q.type===type))pending.push({type,age});
+   if(!pending.some(q=>q.type===type&&q.demo===demo))pending.push({type,age,demo});
    dirty=true;
    return;
  }
- beginEvent(type,age);
+ beginEvent(type,age,false,randomSky,demo);
 }
 function restart(){
- activeEvents.length=0;pending.length=0;throws=[];
- introTime=0;velocity=0;yaw=initialYaw;wave[2]=12;
+ activeEvents.length=0;pending.length=0;followUps.length=0;throws=[];
+ resetPointer();pull.strength=pull.speed=0;introTime=0;velocity=0;yaw=initialYaw;wave[2]=12;
  paused=false;dirty=true;wait=5;nextQueued=0;
  closeMenus();wake();
 }
+function remember(item,kind,profile){
+ const record=[...item.origin,kind,profile];
+ const index=historyLog.indexOf(item.record);
+ if(index<0)historyLog.push(record);
+ else historyLog[index]=record;
+ historyLog=historyLog.slice(-8);
+ save();
+ return record;
+}
 function endEvent(item,completed){
- if(completed&&item.natural&&(item.kind===4||item.kind===6&&item.profile>0)){
-    historyLog.push([...item.origin,item.kind,item.profile]);
-    historyLog=historyLog.slice(-8);save();
- }
  activeEvents.splice(activeEvents.indexOf(item),1);
  dirty=true;
+ if(!completed)return;
+ if(item.kind===4&&item.natural)remember(item,4,0);
+ if(item.kind===6){
+   // Preserve the exact sky coordinates and shell material through all stages.
+   // A sleeping source consumes no live shader slot and never steals focus.
+   const {origin,profile,seed,demo}=item;
+   const record=remember(item,6,profile);
+   const delay=settings.orbit===120||settings.orbit===1200?120-durations[6]:echoAfter;
+   followUps.push({origin,profile,seed,record,demo,due:now+(demo?2:delay)});
+ }else if(item.kind===5&&item.record){
+   beginEvent(8,0,true,randomSky,item.demo,item);
+ }else if(item.kind===8){
+   remember(item,8,item.record?item.profile:0);
+ }
 }
 function advanceEvents(dt,steadyDt){
  for(let i=activeEvents.length-1;i>=0;i--){
    const item=activeEvents[i];
-   item.age+=dt;
+   item.age+=eventStep(item,dt);
    if(item.age>=durations[item.kind])endEvent(item,true);
  }
  if(introTime<26)return;
+ for(let i=followUps.length-1;i>=0&&!skyFull();i--){
+   const root=followUps[i];
+   if(now<root.due)continue;
+   followUps.splice(i,1);
+   beginEvent(5,0,true,randomSky,root.demo,root);
+ }
  if(pending.length&&now>=nextQueued&&!skyFull()){
    const request=pending.shift();
-   beginEvent(request.type,request.age);
+   beginEvent(request.type,request.age,false,randomSky,request.demo);
    nextQueued=now+2.5;
  }
  if(!settings.auto)return;
@@ -149,7 +189,8 @@ function readout(){
  const item=focusedEvent(),entering=introTime<26;
  const active=!!item||entering;
  const kind=item?.kind??0,elapsed=item?.age??introTime;
- const text=entering?'入场':item?(kind===2?'流星雨':labels[kind]):settings.orbit?'环绕观测':'定点观测';
+ const cometStage=elapsed>=showerAt?'流星雨':elapsed>=cometPass?'彗星尘埃':labels[7];
+ const text=entering?'入场':item?(kind===2?'流星雨':kind===7?cometStage:labels[kind]):settings.orbit?'环绕观测':'定点观测';
  $('mode').textContent=text;
  $('readout').textContent=active?elapsed.toFixed(2)+' / '+durations[kind].toFixed(2)+' s':((yaw/DEG%360+360)%360).toFixed(2)+'°';
  $('queue').hidden=!pending.length;
@@ -164,7 +205,14 @@ function readout(){
 
 $('bearing').onchange=()=>{
   if($('bearing').value==='')return;
-  yaw=Number($('bearing').value)*DEG; velocity=0;dirty=true;
+  if($('bearing').value==='source'){
+    const source=recentSource();
+    if(!source)return;
+    const [lon,lat]=source;
+    const reach=Math.min(1,innerWidth/innerHeight);
+    yaw=lon-reach*(Math.abs(lat)>.16 ? .09 : .26)/settings.zoom;
+  }else yaw=Number($('bearing').value)*DEG;
+  velocity=0;dirty=true;
   $('bearing').value='';
  };
 $('reset').onclick=()=>{Object.assign(settings,defaults);velocity=0;yaw=initialYaw;sync();save()};
@@ -172,6 +220,7 @@ $('settings').onclick=()=>togglePanel($('panel').hidden);
 $('close').onclick=closeMenus;
 $('choose').onclick=()=>toggleEvents($('events').hidden);
 document.querySelectorAll('[data-kind]').forEach(el=>el.onclick=()=>preview(+el.dataset.kind));
+document.querySelectorAll('[data-demo]').forEach(el=>el.onclick=()=>preview(+el.dataset.demo,0,true));
 $('play').onclick=play;
 $('again').onclick=restart;
 $('skip').onclick=()=>{
@@ -202,7 +251,7 @@ addEventListener('keydown',e=>{
  case 'ArrowLeft':case 'ArrowRight':
    seekTo((e.code==='ArrowRight'?1:-1)/60,true);
    break;
- default:if(/^[1-6]$/.test(e.key))preview(+e.key);
+ default:if(/^[1-8]$/.test(e.key))preview(+e.key);
  }
 });
 function coords(e){return [(2*e.clientX-innerWidth)/innerHeight,1-2*e.clientY/innerHeight]}
@@ -219,6 +268,8 @@ function point(e){return {x:e.clientX,y:e.clientY,t:e.timeStamp}}
 function addSample(e){
  const p=point(e),last=drag.samples.at(-1);
  if(p.x===last.x&&p.y===last.y&&p.t===last.t)return;
+ const start=drag.samples[0];
+ if(Math.hypot(p.x-start.x,p.y-start.y)>drag.tolerance)drag.still=false;
  drag.total+=Math.hypot(p.x-last.x,p.y-last.y);
  drag.samples.push(p);
  // An exceptionally long hold cannot accumulate unbounded raw samples.
@@ -232,6 +283,39 @@ function throwStar(){
  throws.push({start:now,tracks:train});
  if(throws.length>14)throws.shift();
  dirty=true;
+}
+// Once a stationary press has captured a gesture, moving its centre cannot
+// accidentally launch a meteor. The strength follows a damped spring.
+const pull={x:0,y:0,strength:0,speed:0,age:0};
+function captureHold(stamp){
+ if(drag?.mode!=='stroke'||!drag.still||stamp-drag.samples[0].t<420||paused)return;
+ const p=drag.samples.at(-1);
+ drag={mode:'pull',centre:coords({clientX:p.x,clientY:p.y})};
+ [pull.x,pull.y]=drag.centre;
+ pull.age=0;target[2]=0;
+}
+function gravityStep(dt){
+ captureHold(performance.now());
+ const held=drag?.mode==='pull';
+ if(held){
+   const k=1-Math.exp(-dt*14);
+   pull.x+=(drag.centre[0]-pull.x)*k;
+   pull.y+=(drag.centre[1]-pull.y)*k;
+ }
+ if(!held&&pull.strength===0&&pull.speed===0)return;
+ pull.age+=dt;
+ const aim=held?1:0, damping=held?5.8:6.5, freq=held?4.7:7.3;
+ const x=pull.strength-aim,v=pull.speed, decay=Math.exp(-damping*dt);
+ const c=Math.cos(freq*dt),sn=Math.sin(freq*dt)/freq;
+ pull.strength=aim+decay*(x*c+(v+damping*x)*sn);
+ pull.speed=decay*(v*c-(damping*v+(freq*freq+damping*damping)*x)*sn);
+ if(!held&&Math.abs(pull.strength)+Math.abs(pull.speed)<.001)pull.strength=pull.speed=0;
+}
+function pullField(){
+ const t=pull.age, wobble=reduce?0:Math.max(0,pull.strength);
+ const x=.012*Math.sin(4.7*t)+.0037*Math.sin(9.6*t);
+ const y=.010*Math.cos(5.4*t)+.003*Math.sin(8.1*t);
+ return [pull.x+wobble*x,pull.y+wobble*y,pull.strength*settings.gravity,reduce?0:t];
 }
 function resetPointer(){
  drag=null;fingers.clear();target[2]=0;canvas.classList.remove('panning');
@@ -269,7 +353,7 @@ canvas.onpointerdown=e=>{
  canvas.setPointerCapture(e.pointerId);
  fingers.set(e.pointerId,point(e));
  if(fingers.size>1||(e.buttons&3)===3){panBegin(e);return}
- drag=e.button===0?{mode:'stroke',samples:[point(e)],total:0}:{mode:'waiting'};
+ drag=e.button===0?{mode:'stroke',samples:[point(e)],total:0,still:true,tolerance:e.pointerType==='touch'?13:8}:{mode:'waiting'};
 };
 canvas.onpointermove=e=>{
  target=[...coords(e),1];
@@ -284,13 +368,16 @@ canvas.onpointermove=e=>{
    return;
  }
  if(drag.mode==='orbit'){panEnd(e);return}
- if(drag.mode!=='stroke'||!(e.buttons&1))return;
+ if(!(e.buttons&1))return;
+ if(drag.mode==='pull'){drag.centre=coords(e);target[2]=0;return}
+ if(drag.mode!=='stroke')return;
  for(const sample of e.getCoalescedEvents?.()||[])addSample(sample);
  addSample(e);
 };
 canvas.onpointerleave=()=>target[2]=0;
 canvas.onpointerup=e=>{
  if(!fingers.has(e.pointerId))return;
+ captureHold(e.timeStamp);
  if(drag?.mode==='stroke'&&e.button===0){
    addSample(e);
    if(drag.total<6)wave=[...coords(e),0,1];
@@ -313,10 +400,11 @@ canvas.onwheel=e=>{
 canvas.addEventListener('webglcontextlost',e=>{e.preventDefault();$('load').hidden=false});
 canvas.addEventListener('webglcontextrestored',()=>location.reload());
 addEventListener('resize',()=>{dirty=true});
-document.addEventListener('visibilitychange',()=>{lastFrame=0;dirty=true});
+document.addEventListener('visibilitychange',()=>{if(document.hidden)resetPointer();lastFrame=0;dirty=true});
 function update(dt){
  if(paused)return;
  now+=dt;
+ gravityStep(dt);
  for(let i=0;i<3;i++)cursor[i]+=(target[i]-cursor[i])*(1-Math.exp(-dt*9));
  wave[2]+=dt;
  while(throws.length&&now-throws[0].start>(throws[0].tracks.length===1?1:10.5))throws.shift();
@@ -329,7 +417,13 @@ function update(dt){
  if(steadyDt>0&&drag?.mode!=='orbit'){
    const decay=Math.exp(-steadyDt*4.6);
    yaw+=velocity*(1-decay)/4.6;velocity*=decay;
-   if(settings.orbit)yaw+=steadyDt*2*Math.PI/settings.orbit;
+   if(settings.orbit){
+     const step=steadyDt*2*Math.PI/settings.orbit;
+     yaw+=step;
+     // A nearby comet crosses the normal orbit. Extra camera motion still
+     // shifts it relative to the observer, including the debris it left.
+     for(const item of activeEvents)if(item.flight)item.flight.bearing+=step;
+   }
  }
  advanceEvents(dt,steadyDt);
 }
@@ -337,11 +431,11 @@ async function init(){
  const {render,cone}=await createUniverse(canvas,()=>{dirty=true});
  skyCone=cone;
  if(query.has('angle')&&Number.isFinite(+query.get('angle')))yaw=+query.get('angle')*DEG;
- const requested=Math.max(0,Math.min(6,parseInt(query.get('event'))||0));
+ const requested=Math.max(0,Math.min(8,parseInt(query.get('event'))||0));
  const position=Math.max(0,Number(query.get('frame')??query.get('start'))||0);
  if(requested){
    if(query.get('intro')!=='on')introTime=26;
-   preview(requested,Math.min(durations[requested],position));
+   preview(requested,Math.min(durations[requested],position),query.get('demo')==='1');
  }else if(query.has('start')||query.has('frame')){
    introTime=Math.min(26,position);
  }
@@ -355,16 +449,19 @@ async function init(){
    }
    for(const item of activeEvents){
      if(item.kind<=2)collect(item.tracks,item.age);
-     else sky.push(item);
+     else {
+       sky.push(item);
+       if(item.flight&&item.age>=showerAt)collect(item.tracks,item.age-showerAt);
+     }
    }
    for(const burst of throws)collect(burst.tracks,now-burst.start);
    render({...settings,yaw,time:now,sky,meteors,intro:introTime,
-     pointer:[...cursor,settings.gravity],shock:wave,history:historyLog});
+     pointer:[...cursor,settings.gravity],grip:pullField(),shock:wave,history:historyLog});
    if(dirty||now>=nextReadout){readout();nextReadout=now+(focusedEvent()||introTime<26 ? .04 : .16)}
    dirty=false;
  }
  if(query.has('check'))window.frameAt=(k,t,profile=1,hide=false,angle=346)=>{
-   activeEvents.length=0;pending.length=0;throws=[];
+   activeEvents.length=0;pending.length=0;followUps.length=0;throws=[];
    yaw=angle*DEG;velocity=0;introTime=k?26:t;
    settings.profile=profile;paused=true;manualHide=hide;
    if(k)beginEvent(k,t,false,seededSky(201266+k));

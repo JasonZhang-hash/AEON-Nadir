@@ -1,4 +1,4 @@
-﻿'use strict';
+'use strict';
 // Angles and lengths of foreground streaks use half the viewport height as one
 // unit on both axes, so a stream stays parallel on wide and narrow displays.
 const showerChance=1/50;
@@ -14,8 +14,8 @@ function seededSky(seed){
 }
 function nextSkyEvent(random,dense){
   const p=random();
-  if(dense)return p<.43?1:p<.55?3:p<.69?4:p<.84?5:6;
-  return p<.78?1:p<.92?3:p<.956?4:p<.979?5:6;
+  if(dense)return p<.34?1:p<.44?3:p<.54?4:p<.65?5:p<.76?6:p<.88?7:8;
+  return p<.73?1:p<.84?3:p<.877?4:p<.91?5:p<.94?6:p<.967?7:8;
 }
 function makeLeader(aspect,random){
   const sign=random()<.5?-1:1;
@@ -117,7 +117,7 @@ function sampleMeteor(m,seconds){
 function eventSource(type,yaw,zoom,aspect,random,cone){
   const reach=Math.min(1,aspect/1.28);
   if(type===3)return [yaw-.18,.09];
-  if(type!==5&&type!==6)return reach<1?[yaw+.09*reach,.39/zoom]:[yaw+.39/zoom,.203/zoom];
+  if(type!==5&&type!==6&&type!==8)return reach<1?[yaw+.09*reach,.39/zoom]:[yaw+.39/zoom,.203/zoom];
   const focal=aperture62*Math.max(1,.815/aspect)/zoom;
   const sx=random()<.5?-1:1, sy=random()<.5?-1:1;
   // Constrain the apparent image, not the unlensed longitude. Give the
@@ -148,4 +148,27 @@ function explosionWave(type,t,seed){
   const radius=(echo ? .35 : .39)*Math.pow(u,echo ? .73 : .67);
   const gain=ease(0,.042,u)*(1-ease(.20,1,u))*(echo ? .86 : 1);
   return [radius,.005+.013*u,gain,seed];
+}
+
+// The dust band, nucleus and leader all use the same basis in camera space.
+// The later shower inherits the track, including its handedness.
+const cometPass=72, showerAt=96, echoAfter=150;
+function cometFlight(aspect,random){
+ const sign=random()<.5?-1:1;
+ const angle=Math.atan((.24+.12*random())/Math.max(.57,aspect));
+ const dx=sign*Math.cos(angle),dy=-Math.sin(angle);
+ const y=(random()<.5?-1:1)*(.539+.098*random());
+ const scale=Math.min(1,aspect**.62);
+ const run=Math.min(.94*scale,aspect*1.24);
+ const leader={x:-.66*run*dx,y:y-.66*run*dy,dx,dy,run,speed:1.24*scale,at:.12,flux:1.74,pre:0};
+ return {dx,dy,y,scale,half:.94*aspect/Math.abs(dx),tracks:meteorTrain(leader,aspect,random,true)};
+}
+function eventStep(item,dt){
+ if(!item.demo)return dt;
+ if(item.kind===7){
+   // Stop accelerating at the very first meteor, even across a long frame.
+   const fast=Math.min(dt,Math.max(0,(showerAt-item.age)/4));
+   return dt+3*fast;
+ }
+ return dt*(item.kind===6?2.5:item.kind===5?1.75:1);
 }

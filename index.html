@@ -1,4 +1,4 @@
-﻿<!DOCTYPE html>
+<!DOCTYPE html>
 <html lang="zh-CN">
 <head>
 <meta charset="utf-8">
@@ -7,10 +7,10 @@
 <title>AEON · 天底</title>
 <link rel="icon" href="data:,">
 <link rel="preload" href="assets/first.bin" as="fetch" crossorigin>
-<link rel="stylesheet" href="design.css?v=5">
+<link rel="stylesheet" href="design.css?v=6">
 </head>
 <body>
-<canvas id="sky" aria-label="实时银河与黑洞引力透镜。左键快速划动并松开释放流星，左右键同时按住横拖环绕，点击扰动星点。"></canvas>
+<canvas id="sky" aria-label="实时银河与黑洞引力透镜。长按聚拢星光，左键快速划动并松开释放流星，左右键同时按住横拖环绕，点击扰动星点。"></canvas>
 <div id="load" role="status"><i class="mark"></i><span>AEON</span></div>
 <div id="ui" hidden>
 <header>
@@ -22,13 +22,13 @@
 </header>
 <section id="panel" aria-label="观测设置" hidden>
  <div class="heading"><h2>观测设置</h2><button id="close" aria-label="关闭设置"><svg><path d="M6 6l12 12M6 18 18 6"/></svg></button></div>
- <label>切换机位<select id="bearing"><option value="">选择视角</option><option value="346">晨曦 · 346°</option><option value="0">银心 · 0°</option><option value="290.69">原作 · 290.69°</option><option value="180">银盘背面 · 180°</option></select></label>
+ <label>切换机位<select id="bearing"><option value="">选择视角</option><option value="source" id="sourceView" disabled>最近星源</option><option value="346">晨曦 · 346°</option><option value="0">银心 · 0°</option><option value="290.69">原作 · 290.69°</option><option value="180">银盘背面 · 180°</option></select></label>
  <label>自动环绕<select id="orbit"><option value="0">固定视角</option><option value="120">2 分钟</option><option value="1200" selected>20 分钟</option><option value="86160">23 时 56 分</option></select></label>
  <div id="ranges"></div>
  <label>渲染精度<select id="quality"><option value="1">原生</option><option value="0.8">均衡</option><option value="0.6">节能</option></select></label>
  <label>自动天象<select id="auto"><option value="0">关闭</option><option value="1">稀疏展演</option><option value="2">密集展演</option></select></label>
  <label>超新星<select id="profile"><option value="0">远观光变</option><option value="1" selected>不对称抛射</option><option value="2">撞击周围气体</option><option value="3">流体抛射</option></select></label>
- <p>按住左键快速划过一段距离，松手释放流星。慢拖或停住再松手不会触发。按住鼠标左右键横拖环绕，滚轮缩放。触屏单指快划释放流星，双指横拖环绕。</p>
+ <p>左键或单指长按聚拢星光，移动可牵引，松开回弹。快速划动并松手释放流星。按住鼠标左右键横拖环绕，滚轮缩放。触屏双指横拖环绕。</p>
  <p>天象会随星空一起移动。每颗主流星有 2% 的概率带出流星雨。点击震开星点，空格暂停，H 隐藏界面。</p>
  <div class="meta"><button id="reset">恢复默认视角</button><a href="credits.txt" target="_blank" rel="noopener">星图来源 ↗</a></div>
 </section>
@@ -40,6 +40,13 @@
  <button data-kind="4"><svg><path d="M12 2Q12 12 22 12 12 12 12 22 12 12 2 12 12 12 12 2Z"/><path d="M18 4v4m-2-2h4"/></svg>恒星初生</button>
  <button data-kind="5"><svg><ellipse cx="12" cy="12" rx="10" ry="6" transform="rotate(-32 12 12)"/><ellipse cx="12" cy="12" rx="5.7" ry="3.5" transform="rotate(-32 12 12)"/><circle cx="12" cy="12" r=".7"/></svg>光回声</button>
  <button data-kind="6"><svg><path d="m12 1 1 8 7-5-5 7 8 1-8 1 5 7-7-5-1 8-1-8-7 5 5-7-8-1 8-1-5-7 7 5Z"/></svg>超新星</button>
+ <button data-kind="7"><svg><path d="M5 14Q10 9 21 4M10 18Q14 13 22 9M9 15L19 8"/><circle cx="6.5" cy="17.5" r="3.4"/></svg>双尾彗星</button>
+ <button data-kind="8"><svg><path d="M5 2l5 7m4 6 5 7M3 12q0 9 12 8M21 12q0-9-12-8"/><ellipse cx="12" cy="12" rx="10" ry="3" transform="rotate(-36 12 12)"/><circle cx="12" cy="12" r="1.6"/></svg>脉冲星苏醒</button>
+ <div class="stories">
+  <span>快速预览</span>
+  <button data-demo="6">超新星 → 光回声 → 脉冲星</button>
+  <button data-demo="7">彗星 → 尘埃 → 流星雨</button>
+ </div>
  </div>
  <div id="queue" hidden role="status"></div>
  <div id="rail"><input aria-label="播放进度" id="seek" type="range" min="0" max="1" step="0.0001" value="0"></div>
@@ -56,10 +63,10 @@
  </div>
 </footer>
 </div>
-<script src="optics.js?v=5"></script>
-<script src="shaders.js?v=5"></script>
-<script src="events.js?v=5"></script>
-<script src="renderer.js?v=5"></script>
-<script src="main.js?v=5"></script>
+<script src="optics.js?v=6"></script>
+<script src="shaders.js?v=6"></script>
+<script src="events.js?v=6"></script>
+<script src="renderer.js?v=6"></script>
+<script src="main.js?v=6"></script>
 </body>
 </html>
